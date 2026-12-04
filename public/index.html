@@ -1,0 +1,531 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Database Paywall Demo</title>
+
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: Arial, sans-serif;
+            background: #f1f5f9;
+            color: #1e293b;
+            max-width: 1100px;
+            margin: 40px auto;
+            padding: 20px;
+        }
+
+        h1 {
+            margin-bottom: 5px;
+        }
+
+        h2 {
+            font-size: 20px;
+        }
+
+        .subtitle {
+            color: #64748b;
+            margin-bottom: 30px;
+        }
+
+        .layout {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+        }
+
+        .card {
+            background: white;
+            padding: 25px;
+            border: 1px solid #e2e8f0;
+            border-radius: 12px;
+            margin-bottom: 20px;
+        }
+
+        .label {
+            font-size: 11px;
+            font-weight: bold;
+            letter-spacing: 1.5px;
+            color: #64748b;
+        }
+
+        .score {
+            font-size: 56px;
+            font-weight: bold;
+            color: #d97706;
+        }
+
+        .row {
+            display: flex;
+            justify-content: space-between;
+            gap: 15px;
+            padding: 12px 0;
+            border-bottom: 1px solid #e2e8f0;
+            font-size: 14px;
+        }
+
+        button {
+            background: #2563eb;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            padding: 14px 18px;
+            cursor: pointer;
+            width: 100%;
+            margin-top: 10px;
+            font-weight: bold;
+        }
+
+        button.secondary {
+            background: #e2e8f0;
+            color: #334155;
+        }
+
+        button.green {
+            background: #059669;
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .timer {
+            font-size: 38px;
+            font-weight: bold;
+            color: #d97706;
+            margin: 15px 0;
+        }
+
+        .progress {
+            background: #e2e8f0;
+            height: 8px;
+            border-radius: 10px;
+            overflow: hidden;
+        }
+
+        #progressBar {
+            height: 100%;
+            background: #d97706;
+            width: 0;
+            transition: width 0.3s;
+        }
+
+        pre {
+            background: #0f172a;
+            color: #86efac;
+            padding: 18px;
+            border-radius: 8px;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+            font-size: 12px;
+            line-height: 1.6;
+        }
+
+        .muted {
+            color: #64748b;
+            font-size: 13px;
+            line-height: 1.5;
+        }
+
+        @media (max-width: 750px) {
+            .layout {
+                grid-template-columns: 1fr;
+            }
+        }
+    </style>
+</head>
+
+<body>
+
+    <h1>Database Paywall Demo</h1>
+
+    <p class="subtitle">
+        Anonymous sessions, temporary storage and secure access control.
+    </p>
+
+    <div class="layout">
+
+        <!-- CUSTOMER SIDE -->
+        <div>
+
+            <div class="card">
+                <div class="label">CUSTOMER EXPERIENCE</div>
+                <h2>Database Diagnostics</h2>
+
+                <p class="muted">
+                    Simulate uploading a database diagnostic file.
+                    No account or login required.
+                </p>
+
+                <button onclick="createReport()">
+                    Simulate Diagnostic Upload
+                </button>
+            </div>
+
+            <div class="card">
+                <div class="label">FREE PREVIEW</div>
+
+                <h2>Database Health Report</h2>
+
+                <div class="score" id="score">--</div>
+
+                <div class="row">
+                    <span>Critical issues</span>
+                    <strong id="critical">--</strong>
+                </div>
+
+                <div class="row">
+                    <span>Warnings</span>
+                    <strong id="warnings">--</strong>
+                </div>
+
+                <h2 id="reportStatus">No report generated</h2>
+
+                <button class="green" id="payButton"
+                        onclick="pay()" disabled>
+                    Unlock Report - $50 (Simulated)
+                </button>
+
+                <button class="secondary" onclick="getResults()">
+                    Attempt to Access Private Results
+                </button>
+
+                <div id="results"></div>
+
+                <button class="secondary" id="downloadButton"
+                        onclick="downloadScript()" hidden>
+                    Download Repair Script
+                </button>
+            </div>
+
+        </div>
+
+        <!-- BACKEND VISUALIZATION -->
+        <div>
+
+            <div class="card">
+                <div class="label">LIVE BACKEND VISUALIZATION</div>
+
+                <h2>Temporary Report Storage</h2>
+
+                <div class="row">
+                    <span>Anonymous session</span>
+                    <strong id="session">None</strong>
+                </div>
+
+                <div class="row">
+                    <span>Report ID</span>
+                    <strong id="reportId">None</strong>
+                </div>
+
+                <div class="row">
+                    <span>Storage location</span>
+                    <strong>Server memory</strong>
+                </div>
+
+                <div class="row">
+                    <span>Report stored</span>
+                    <strong id="stored">No</strong>
+                </div>
+
+                <div class="row">
+                    <span>Repair script stored</span>
+                    <strong id="scriptStored">No</strong>
+                </div>
+
+                <div class="row">
+                    <span>Payment status</span>
+                    <strong id="paid">--</strong>
+                </div>
+
+                <div class="row">
+                    <span>Access permission</span>
+                    <strong id="access">Denied</strong>
+                </div>
+
+                <h2>Automatic Deletion</h2>
+
+                <div class="timer" id="timer">--:--</div>
+
+                <div class="progress">
+                    <div id="progressBar"></div>
+                </div>
+
+                <p class="muted" id="storageMessage">
+                    Waiting for a report to be generated.
+                </p>
+
+                <button class="secondary" onclick="resetDemo()">
+                    Delete Report / Reset Demo
+                </button>
+            </div>
+
+            <div class="card">
+                <div class="label">API INSPECTOR</div>
+
+                <h2>Backend Response</h2>
+
+                <p class="muted">
+                    Actual information returned by the server.
+                </p>
+
+                <pre id="response">Waiting for request...</pre>
+            </div>
+
+        </div>
+
+    </div>
+
+
+    <script>
+
+        let repairScript = null;
+        let previouslyStored = false;
+        let busy = false;
+
+        function setText(id, value) {
+            document.getElementById(id).textContent = value;
+        }
+
+        function showResponse(endpoint, status, data) {
+            setText(
+                "response",
+                endpoint + "\nHTTP " + status + "\n\n" +
+                JSON.stringify(data, null, 2)
+            );
+        }
+
+        // Simulate uploading diagnostic data
+        async function createReport() {
+
+            busy = true;
+
+            try {
+                repairScript = null;
+                setText("results", "");
+
+                document.getElementById("downloadButton").hidden = true;
+
+                const response = await fetch("/api/create", {
+                    method: "POST"
+                });
+
+                const data = await response.json();
+
+                showResponse("/api/create", response.status, data);
+
+                await updateStatus();
+            } finally {
+                busy = false;
+            }
+        }
+
+        // Retrieve actual backend storage status
+        async function updateStatus() {
+
+            const response = await fetch("/api/status", {
+                cache: "no-store"
+            });
+
+            const data = await response.json();
+
+            if (!data.stored) {
+
+                if (previouslyStored) {
+                    showResponse("/api/status", response.status, data);
+                }
+
+                setText("session", "None");
+                setText("reportId", "None");
+                setText("stored", "No");
+                setText("scriptStored", "No");
+                setText("paid", "--");
+                setText("access", "Denied");
+                setText("timer", "00:00");
+                setText("score", "--");
+                setText("critical", "--");
+                setText("warnings", "--");
+
+                setText(
+                    "reportStatus",
+                    previouslyStored
+                        ? "Report deleted"
+                        : "No report generated"
+                );
+
+                setText(
+                    "storageMessage",
+                    "No report or repair script remains in temporary storage."
+                );
+
+                document.getElementById("progressBar").style.width = "0%";
+                document.getElementById("payButton").disabled = true;
+                document.getElementById("downloadButton").hidden = true;
+
+                repairScript = null;
+                setText("results", "");
+                previouslyStored = false;
+
+                return;
+            }
+
+            previouslyStored = true;
+
+            setText("session", data.session_id);
+            setText("reportId", data.report_id);
+            setText("stored", "Yes");
+            setText("scriptStored", "Yes");
+            setText("paid", data.paid ? "Paid" : "Unpaid");
+            setText("access", data.paid ? "Granted" : "Denied");
+
+            setText("score", data.health_score + "/100");
+            setText("critical", data.critical_issues);
+            setText("warnings", data.warnings);
+
+            setText(
+                "reportStatus",
+                data.paid ? "Report unlocked" : "Report locked"
+            );
+
+            document.getElementById("payButton").disabled = data.paid;
+
+            const minutes = Math.floor(data.seconds_remaining / 60);
+            const seconds = data.seconds_remaining % 60;
+
+            setText(
+                "timer",
+                String(minutes).padStart(2, "0") + ":" +
+                String(seconds).padStart(2, "0")
+            );
+
+            const maximum = data.paid ? 300 : 60;
+
+            document.getElementById("progressBar").style.width =
+                (data.seconds_remaining / maximum * 100) + "%";
+
+            setText(
+                "storageMessage",
+                data.paid
+                    ? "Payment confirmed. Report retained for download."
+                    : "Unpaid report will be automatically deleted when the timer expires."
+            );
+        }
+
+        // Attempt to retrieve protected information
+        async function getResults() {
+
+            const response = await fetch("/api/results", {
+                cache: "no-store"
+            });
+
+            const data = await response.json();
+
+            showResponse("/api/results", response.status, data);
+
+            if (response.ok) {
+
+                repairScript = data.repair_script;
+
+                setText(
+                    "results",
+                    data.issues.join("\n\n")
+                );
+
+                document.getElementById("results").style.whiteSpace =
+                    "pre-wrap";
+
+                document.getElementById("downloadButton").hidden = false;
+
+            } else {
+
+                repairScript = null;
+                setText("results", data.error);
+                document.getElementById("downloadButton").hidden = true;
+
+            }
+        }
+
+        // Simulated payment
+        async function pay() {
+
+            busy = true;
+
+            try {
+                const response = await fetch("/api/pay", {
+                    method: "POST"
+                });
+
+                const data = await response.json();
+
+                showResponse("/api/pay", response.status, data);
+
+                await updateStatus();
+
+                if (response.ok) {
+                    await getResults();
+                }
+            } finally {
+                busy = false;
+            }
+        }
+
+        // Download the authorized repair script
+        function downloadScript() {
+
+            if (!repairScript) return;
+
+            const blob = new Blob(
+                [repairScript],
+                { type: "text/plain" }
+            );
+
+            const url = URL.createObjectURL(blob);
+
+            const link = document.createElement("a");
+
+            link.href = url;
+            link.download = "database_repair.sql";
+            link.click();
+
+            URL.revokeObjectURL(url);
+        }
+
+        // Delete the customer's report
+        async function resetDemo() {
+
+            busy = true;
+
+            try {
+                const response = await fetch("/api/reset", {
+                    method: "POST"
+                });
+
+                const data = await response.json();
+
+                await updateStatus();
+
+                showResponse("/api/reset", response.status, data);
+            } finally {
+                busy = false;
+            }
+        }
+
+        // Poll the backend every second
+        setInterval(async () => {
+            if (!busy) {
+                await updateStatus();
+            }
+        }, 1000);
+
+        updateStatus();
+
+    </script>
+
+</body>
+</html>
