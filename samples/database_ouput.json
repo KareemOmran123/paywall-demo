@@ -1,0 +1,17 @@
+{
+    "database_name": "CustomerDB",
+    "tables": [
+        {
+            "table_name": "Orders",
+            "object_id": 1001
+        },
+        {
+            "table_name": "Customers",
+            "object_id": 1002
+        },
+        {
+            "table_name": "Products",
+            "object_id": 1003
+        }
+    ]
+}

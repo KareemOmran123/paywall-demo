@@ -104,6 +104,33 @@ class Server(BaseHTTPRequestHandler):
             self.wfile.write(path.read_bytes())
             return
 
+        # This allows the customer to download free script from backend folder.
+        if self.path == "/api/diagnostic":
+
+            path = (
+                Path(__file__).parent
+                / "storage"
+                / "diagnostic_scripts"
+                / "diagnostic.sql"
+            )
+
+            # Make sure the file actually exists before trying to send it to the client.
+            if not path.is_file():
+                self.send_json({"error": "Script not found"}, 404)
+                return
+
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header(
+                "Content-Disposition",
+                'attachment; filename="diagnostic.sql"'
+            )
+            self.end_headers()
+
+            # Read the contents of the diagnostic script file and send it to the client.
+            self.wfile.write(path.read_bytes())
+            return
+
         # Before returning any report information, we need
         # to figure out which customer is making the request.
         session = self.get_session()
