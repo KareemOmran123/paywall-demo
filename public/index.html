@@ -168,9 +168,17 @@
                     Download Free Diagnostic Script
                 </button>
 
-                <button onclick="createReport()">
-                    Simulate Diagnostic Upload
+                <input type="file"
+                       id="outputFile"
+                       accept=".json"
+                       onchange="uploadFile()"
+                       hidden>
+                
+                <button onclick="document.getElementById('outputFile').click()">
+                    Upload Diagnostic Output
                 </button>
+
+                <p class="muted" id="uploadMessage"></p>
             </div>
 
             <div class="card">
@@ -304,6 +312,49 @@
                 endpoint + "\nHTTP " + status + "\n\n" +
                 JSON.stringify(data, null, 2)
             );
+        }
+        
+        // Take the file selected by the customer and send
+        // its actual contents to our backend.
+        async function uploadFile() {
+
+            const file = document.getElementById("outputFile").files[0];
+
+            // Make sure the customer selected a file first.
+            if (!file) {
+                setText("uploadMessage", "Please select a file.");
+                return;
+            }
+
+            document.getElementById("outputFile").value = "";
+
+            setText("uploadMessage", "Uploading file...");
+
+            try {
+
+                // Send the actual file contents to server.py.
+                const response = await fetch("/api/upload", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: file
+                });
+
+                const data = await response.json();
+
+                // Display what the backend returned.
+                showResponse("/api/upload", response.status, data);
+
+                if (response.ok) {
+                    setText("uploadMessage", data.message);
+                } else {
+                    setText("uploadMessage", data.error);
+                }
+
+            } catch (error) {
+                setText("uploadMessage", "Upload failed.");
+            }
         }
 
         // Simulate uploading diagnostic data

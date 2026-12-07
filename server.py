@@ -218,6 +218,58 @@ class Server(BaseHTTPRequestHandler):
 
         session = self.get_session()
 
+        # Receive the output file that the customer uploades and store it in the backend.
+        if self.path == "/api/upload":
+
+            # Figure out how much data the browser is sending
+            content_length = int(self.headers.get("content-Length", 0))
+
+            # Make sure customer sends something
+            if content_length <= 0:
+                self.send_json({"error": "No file uploaded"}, 400)
+                return
+
+            # Limit upload size to 5MB
+            if content_length > 5242880:
+                self.send_json({"error": "File too large"}, 413)
+                return
+
+            # Read the content of the uploaded file
+            file_data = self.rfile.read(content_length)
+
+            # Make sure its a valid JSON
+            try:
+                json.loads(file_data)
+            except (ValueError, UnicodeError):
+                self.send_json({"error": "Invalid JSON file"}, 400)
+                return
+
+            # Give each upload its own filename so customers uploading files with the same name don't overwrite each other.
+            upload_id = secrets.token_hex(6)
+            filename = f"{upload_id}_output.json"
+
+            # Determine where file should be stored
+            path = (
+                Path(__file__).parent
+                / "storage"
+                / "uploads"
+                / filename
+            )
+
+            # Write the uploaded file to the folder
+            path.write_bytes(file_data)
+
+            print("FILE UPLOADED:", filename)
+            
+            # Confirm that file was successfully stored
+            self.send_json({
+                "message": "File uploaded successfully",
+                "filename": filename,
+                "size_bytes": len(file_data)
+            })
+
+            return
+
         with lock:
 
             # This simulates a customer uploading their
