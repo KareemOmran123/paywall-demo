@@ -1,0 +1,13 @@
+# Python-generated files
+__pycache__/
+*.pyc
+
+# Customer uploads
+storage/uploads/*
+
+# Generated repair scripts
+storage/repair_scripts/*
+
+# Preserve empty storage folders
+!storage/uploads/.gitkeep
+!storage/repair_scripts/.gitkeep

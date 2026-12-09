@@ -3,15 +3,18 @@
     "tables": [
         {
             "table_name": "Orders",
-            "object_id": 1001
+            "object_id": 1001,
+            "fragmentation": 10
         },
         {
             "table_name": "Customers",
-            "object_id": 1002
+            "object_id": 1002,
+            "fragmentation": 45
         },
         {
             "table_name": "Products",
-            "object_id": 1003
+            "object_id": 1003,
+            "fragmentation": 5
         }
     ]
 }

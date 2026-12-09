@@ -347,7 +347,16 @@
                 showResponse("/api/upload", response.status, data);
 
                 if (response.ok) {
+
+                    repairScript = null;
+                    setText("results", "");
+
+                    document.getElementById("downloadButton").hidden = true;
+
                     setText("uploadMessage", data.message);
+
+                    // Refresh frontend with newly generated report
+                    await updateStatus();
                 } else {
                     setText("uploadMessage", data.error);
                 }
@@ -486,8 +495,6 @@
 
             if (response.ok) {
 
-                repairScript = data.repair_script;
-
                 setText(
                     "results",
                     data.issues.join("\n\n")
@@ -531,26 +538,11 @@
             }
         }
 
-        // Download the authorized repair script
+        // Request the actual repair file from the backend. The server checks payment before allowing the download
         function downloadScript() {
-
-            if (!repairScript) return;
-
-            const blob = new Blob(
-                [repairScript],
-                { type: "text/plain" }
-            );
-
-            const url = URL.createObjectURL(blob);
-
-            const link = document.createElement("a");
-
-            link.href = url;
-            link.download = "database_repair.sql";
-            link.click();
-
-            URL.revokeObjectURL(url);
+            window.location.href = "/api/download";
         }
+        
 
         // Delete the customer's report
         async function resetDemo() {
