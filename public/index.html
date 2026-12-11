@@ -138,6 +138,47 @@
                 grid-template-columns: 1fr;
             }
         }
+
+
+        .file-tree {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+            padding: 16px;
+            margin: 15px 0;
+            font-family: Consolas, monospace;
+            font-size: 13px;
+        }
+
+        .folder-name {
+            font-weight: bold;
+            color: #334155;
+            margin-bottom: 8px;
+        }
+
+        .folder-group {
+            margin-left: 18px;
+            padding: 12px 0;
+            border-bottom: 1px solid #e2e8f0;
+        }
+
+        .folder-group:last-child {
+            border-bottom: none;
+        }
+
+        .file-entry {
+            margin-left: 20px;
+            color: #334155;
+            overflow-wrap: anywhere;
+        }
+
+        .file-status {
+            margin-left: 20px;
+            margin-top: 6px;
+            font-size: 11px;
+            color: #64748b;
+        }
+
     </style>
 </head>
 
@@ -159,8 +200,13 @@
                 <h2>Database Diagnostics</h2>
 
                 <p class="muted">
-                    Simulate uploading a database diagnostic file.
-                    No account or login required.
+                    Download our free diagnostic script and run it
+                    in your own database environment.
+
+                    Upload the resulting diagnostic output to receive
+                    a free health assessment. No account required.
+
+                    For this demo, use the supplied sample JSON file.
                 </p>
 
                 <button class="secondary"
@@ -239,7 +285,7 @@
 
                 <div class="row">
                     <span>Storage location</span>
-                    <strong>Server memory</strong>
+                    <strong>Memory + Filesystem</strong>
                 </div>
 
                 <div class="row">
@@ -251,6 +297,69 @@
                     <span>Repair script stored</span>
                     <strong id="scriptStored">No</strong>
                 </div>
+
+               
+                <!-- Show the customer which physical files are currently
+                sitting in our backend storage folders. -->
+
+                <h2>Physical File Storage</h2>
+
+                <div class="file-tree">
+
+                    <div class="folder-name">
+                        📁 storage/
+                    </div>
+
+                    <div class="folder-group">
+
+                        <div class="folder-name">
+                            📁 diagnostic_scripts/
+                        </div>
+
+                        <div class="file-entry">
+                            📄 diagnostic.sql
+                        </div>
+
+                        <div class="file-status" id="diagnosticFileStatus">
+                            Checking...
+                        </div>
+
+                    </div>
+
+                    <div class="folder-group">
+
+                        <div class="folder-name">
+                            📁 uploads/
+                        </div>
+
+                        <div class="file-entry" id="uploadFilename">
+                            Empty
+                        </div>
+
+                        <div class="file-status" id="uploadFileStatus">
+                            No active upload
+                        </div>
+
+                    </div>
+
+                    <div class="folder-group">
+
+                        <div class="folder-name">
+                            📁 repair_scripts/
+                        </div>
+
+                        <div class="file-entry" id="repairFilename">
+                            Empty
+                        </div>
+
+                        <div class="file-status" id="repairFileStatus">
+                            No repair script generated
+                        </div>
+
+                    </div>
+
+                </div>
+
 
                 <div class="row">
                     <span>Payment status</span>
@@ -298,7 +407,6 @@
 
     <script>
 
-        let repairScript = null;
         let previouslyStored = false;
         let busy = false;
 
@@ -348,7 +456,6 @@
 
                 if (response.ok) {
 
-                    repairScript = null;
                     setText("results", "");
 
                     document.getElementById("downloadButton").hidden = true;
@@ -365,30 +472,50 @@
                 setText("uploadMessage", "Upload failed.");
             }
         }
+        
+        // Update our folder visualization using actual information
+        // returned by the backend rather than hardcoded values.
+        function updateFileVisualization(data) {
 
-        // Simulate uploading diagnostic data
-        async function createReport() {
+            setText(
+                "diagnosticFileStatus",
+                data.diagnostic_exists
+                    ? "Available for free download"
+                    : "Diagnostic script missing"
+            );
 
-            busy = true;
+            // Display the customer's uploaded file if it exists.
+            setText(
+                "uploadFilename",
+                data.upload_exists
+                    ? "📄 " + data.upload_filename
+                    : "Empty"
+            );
 
-            try {
-                repairScript = null;
-                setText("results", "");
+            setText(
+                "uploadFileStatus",
+                data.upload_exists
+                    ? "Stored on backend | " + data.upload_size + " bytes"
+                    : "No active upload"
+            );
 
-                document.getElementById("downloadButton").hidden = true;
+            // Display the generated repair script without exposing
+            // its contents before the customer pays.
+            setText(
+                "repairFilename",
+                data.repair_exists
+                    ? "📄 " + data.repair_filename
+                    : "Empty"
+            );
 
-                const response = await fetch("/api/create", {
-                    method: "POST"
-                });
-
-                const data = await response.json();
-
-                showResponse("/api/create", response.status, data);
-
-                await updateStatus();
-            } finally {
-                busy = false;
-            }
+            setText(
+                "repairFileStatus",
+                data.repair_exists
+                    ? (data.paid
+                        ? "Unlocked | " + data.repair_size + " bytes"
+                        : "Locked behind paywall | " + data.repair_size + " bytes")
+                    : "No repair script stored"
+            );
         }
 
         // Retrieve actual backend storage status
@@ -399,6 +526,7 @@
             });
 
             const data = await response.json();
+            updateFileVisualization(data);
 
             if (!data.stored) {
 
@@ -433,7 +561,6 @@
                 document.getElementById("payButton").disabled = true;
                 document.getElementById("downloadButton").hidden = true;
 
-                repairScript = null;
                 setText("results", "");
                 previouslyStored = false;
 
@@ -445,7 +572,7 @@
             setText("session", data.session_id);
             setText("reportId", data.report_id);
             setText("stored", "Yes");
-            setText("scriptStored", "Yes");
+            setText("scriptStored", data.repair_exists ? "Yes" : "No");
             setText("paid", data.paid ? "Paid" : "Unpaid");
             setText("access", data.paid ? "Granted" : "Denied");
 
@@ -507,7 +634,6 @@
 
             } else {
 
-                repairScript = null;
                 setText("results", data.error);
                 document.getElementById("downloadButton").hidden = true;
 

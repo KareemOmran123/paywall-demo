@@ -307,11 +307,33 @@ class Server(BaseHTTPRequestHandler):
             # customer is allowed to see before they pay.
             if self.path == "/api/status":
 
-                # If there's no report in storage, there's
-                # nothing for us to return.
+                # Locate our free diagnostic script so the frontend can confirm whether it exists
+                diagnostic_path = (
+                    Path(__file__).parent
+                    / "storage"
+                    / "diagnostic_scripts"
+                    / "diagnostic.sql"
+                )
+
+                diagnostic_exists = diagnostic_path.is_file()
+
+                # If the customer doesnt have an active report, there are no customer specific files to display
                 if not report:
-                    self.send_json({"stored": False})
+                    self.send_json({
+                        "stored": False,
+                        "diagnostic_exists": diagnostic_exists,
+                        "upload_exists": False,
+                        "repair_exists": False
+                    })
                     return
+
+                # Retrieve the actual file locations associated with this customers report
+                upload_path = Path(report["upload_path"]) if report.get("upload_path") else None
+                repair_path = Path(report["repair_path"]) if report.get("repair_path") else None
+
+                # Physically check whether both files exists. We are no longer assuming they exist just because the report is stored in memory
+                upload_exists = upload_path is not None and upload_path.is_file()
+                repair_exists = repair_path is not None and repair_path.is_file()
 
                 # Notice we're only returning the summary
                 # and some information about the report status.
@@ -319,6 +341,15 @@ class Server(BaseHTTPRequestHandler):
                 # still sitting on the backend.
                 self.send_json({
                     "stored": True,
+                    "diagnostic_exists": diagnostic_exists,
+                    "upload_exists": upload_exists,
+                    "repair_exists": repair_exists,
+
+                    "upload_filename": upload_path.name if upload_exists else None,
+                    "repair_filename": repair_path.name if repair_exists else None,
+
+                    "upload_size": upload_path.stat().st_size if upload_exists else 0,
+                    "repair_size": repair_path.stat().st_size if repair_exists else 0,
                     "session_id": session[:8] + "...",
                     "report_id": report["report_id"],
                     "health_score": report["health_score"],
@@ -548,68 +579,7 @@ class Server(BaseHTTPRequestHandler):
 
         with lock:
 
-            # This simulates a customer uploading their
-            # database output and us processing the results.
-            if self.path == "/api/create":
-
-                # If this is a new customer, generate a random
-                # session token. This is how we distinguish one
-                # anonymous customer from another.
-                if not session:
-                    session = secrets.token_urlsafe(32)
-
-                # Give this particular report its own identifier.
-                report_id = secrets.token_hex(6)
-
-                # This is where the generated diagnostic results
-                # and repair script would be stored after processing.
-                # For now, we're just using hardcoded information
-                # to demonstrate the concept.
-                reports[session] = {
-                    "report_id": report_id,
-                    "health_score": 70,
-                    "critical_issues": 3,
-                    "warnings": 8,
-
-                    # Every new report starts off unpaid.
-                    "paid": False,
-
-                    # We're putting an expiration time on the
-                    # report so we don't hold abandoned customer
-                    # information indefinitely.
-                    "expires_at": time.monotonic() + UNPAID_EXPIRY,
-
-                    # This is the information we're holding
-                    # in limbo until the customer pays.
-                    "private_results": {
-                        "issues": [
-                            "Index fragmentation on Orders table",
-                            "Missing index on Customers table",
-                            "Outdated database statistics"
-                        ],
-                        "repair_script": (
-                            "-- DEMO ONLY\n"
-                            "-- ALTER INDEX IX_Orders "
-                            "ON Orders REBUILD;"
-                        )
-                    }
-                }
-
-                # Logging this so we can actually see reports
-                # being created in the backend terminal.
-                print("CREATED REPORT:", report_id)
-
-                # We're confirming the report was created,
-                # but we're not sending the report itself.
-                self.send_json(
-                    {"message": "Report created"},
-                    session=session
-                )
-
-            # This simulates the customer completing payment.
-            # In production, this would happen after receiving
-            # verified payment confirmation from Stripe.
-            elif self.path == "/api/pay":
+            if self.path == "/api/pay":
 
                 report = reports.get(session)
 
