@@ -142,6 +142,22 @@ def generate_repair_file(report_id, generated_report):
 
     return path
 
+# When the customer report is no longer needed we need to delete the physical files associated with it. 
+def delete_report_files(report):
+
+    # These are the two customer-specific files we are temporarily holding on the backend
+    for key in ("upload_path", "repair_path"):
+
+        file_path = report.get(key)
+
+        if file_path:
+            path = Path(file_path)
+
+            # Make sure file exists before deleting
+            if path.is_file():
+                path.unlink()
+                print("FILE DELETED:", path.name)
+
 # This runs continuously in the background and checks whether
 # any of our stored reports have expired.
 def cleanup_reports():
@@ -161,7 +177,19 @@ def cleanup_reports():
             # Paid reports are also deleted once their retention
             # period expires.
             for key in expired:
-                print("DELETED REPORT:", reports[key]["report_id"])
+                report = reports[key]
+
+                # Delete physical files first. If deletion fails, retain report so cleanup can try again
+                try:
+                    delete_report_files(report)
+
+                except OSError as error:
+                    print("CLEANUP FAILED:", error)
+                    continue
+
+                # Once files are gone, remove the report itself from temp memory.
+                print("DELETED REPORT:", report["report_id"])
+
                 del reports[key]
 
         # We're checking for expired reports every second.
@@ -262,7 +290,16 @@ class Server(BaseHTTPRequestHandler):
             # We don't want to release an expired report even
             # if our background cleanup hasn't run yet.
             if report and report["expires_at"] <= time.monotonic():
-                del reports[session]
+
+                # Even if background cleanup has not run yet, we do not want to allow access to expired reports
+                try:
+                    delete_report_files(report)
+                    print("DELETED REPORT:", report["report_id"])
+                    del reports[session]
+
+                except OSError as error:
+                    print("CLEANUP FAILED:", error)
+
                 report = None
 
             # This is our free preview endpoint.
@@ -451,6 +488,29 @@ class Server(BaseHTTPRequestHandler):
             # Store generated report against their session
             with lock:
 
+                # if customer already has a report remove old files before replacing it
+                previous_report = reports.get(session)
+
+                if previous_report:
+                    try:
+                        delete_report_files(previous_report)
+                    except OSError as error:
+                        print("CLEANUP FAILED:", error)
+
+                        # Remove the newly generated files since we couldnt replace previous report
+                        delete_report_files({
+                            "upload_path": str(path),
+                            "repair_path": str(repair_path)
+                        })
+
+                        self.send_json({
+                            "error": "Unable to replace previous report"
+                        }, 500)
+
+                        return
+
+                    print("REPLACED REPORT:", previous_report["report_id"])
+
                 reports[session] = {
                     "report_id": upload_id,
                     "health_score": generated_report["health_score"],
@@ -582,19 +642,28 @@ class Server(BaseHTTPRequestHandler):
                     "message": "Payment successful"
                 })
 
-            # This is purely for demonstration purposes.
-            # Rather than waiting for the timer, we can manually
-            # delete the report and show what happens when
-            # the information no longer exists on the backend.
+            # Allows to manually delete a customer report and its 
             elif self.path == "/api/reset":
 
-                report = reports.pop(session, None)
-
+                report = reports.get(session)
                 if report:
+                    try:
+                        delete_report_files(report)
+                    except OSError as error:
+                        print("CLEANUP FAILED:", error)
+
+                        self.send_json({
+                            "error": "Unable to delete report files"
+                        }, 500)
+
+                        return
+
+                    del reports[session]
+
                     print("DELETED REPORT:", report["report_id"])
 
                 self.send_json({
-                    "message": "Report deleted"
+                    "message": "Report and associated files deleted"
                 })
 
             else:
@@ -604,6 +673,22 @@ class Server(BaseHTTPRequestHandler):
 # Everything above defines how the server should behave.
 # This section actually starts it.
 if __name__ == "__main__":
+
+    # Since the report metadata is currently stored in memory restarting the server
+    # means we lose our report records. Clear any leftover customer files from previous runs
+    storage_path = Path(__file__).parent / "storage"
+
+    for folder, pattern in (
+        ("uploads", "*_output.json"),
+        ("repair_scripts", "*_repair.sql")
+    ):
+        folder_path = storage_path / folder
+
+        for file_path in folder_path.glob(pattern):
+
+            if file_path.is_file():
+                file_path.unlink()
+                print("STARTUP CLEANUP:", file_path.name)
 
     # Start a separate background process that continuously
     # cleans up expired reports, even if nobody is on the website.

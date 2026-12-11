@@ -67,7 +67,7 @@ Generated uploads and repair scripts are runtime files and should not be committ
 | GET | `/api/results` | Return detailed findings after payment |
 | GET | `/api/download` | Download the physical repair file after payment |
 | POST | `/api/pay` | Simulate payment and extend retention |
-| POST | `/api/reset` | Remove current report metadata |
+| POST | `/api/reset` | Delete current report and associated files |
 
 The original `/api/create` simulation is a legacy route and is not used by the current upload workflow.
 
@@ -75,7 +75,7 @@ The original `/api/create` simulation is a legacy route and is not used by the c
 
 The server stores the complete report metadata and references to the physical upload and repair files. The browser receives only the free summary until payment. Protected requests return HTTP 403 for unpaid reports or HTTP 404 for missing or expired reports. The download endpoint reads the SQL file from disk only after authorization.
 
-Unpaid reports expire after 60 seconds; simulated payment extends retention to five minutes. Expiration currently removes the report record from memory, but the physical files remain on disk. Automatic physical file cleanup is the next milestone.
+Unpaid reports expire after 60 seconds; simulated payment extends retention to five minutes. Expiration removes both the report record and its physical upload and repair files. A background thread checks expiration every second, and GET requests also enforce the deadline. Manual reset deletes the current report and its files. Uploading a replacement removes the previous report files, including paid files in this demo. Startup cleanup removes orphaned generated files matching the upload and repair filename patterns. The original diagnostic script, sample input and .gitkeep files are preserved.
 
 ## Illustrative diagnostic rules
 
@@ -88,15 +88,28 @@ The sample JSON contains fictional table fragmentation measurements. Scores begi
 - [x] Accept and store actual uploads.
 - [x] Process uploaded files and generate dynamic reports.
 - [x] Generate physical repair scripts and protect downloads.
-- [ ] Automatically delete expired and superseded customer files.
+- [x] Automatically delete expired and superseded customer files.
 - [ ] Complete backend visualization and end-to-end testing.
+
+## Verified behavior through Step 6
+
+- Unpaid expiration removes both generated files and report metadata.
+- Manual reset removes both files.
+- Replacement uploads remove the previous files.
+- Simulated payment extends retention to five minutes; files remain downloadable beyond the original 60-second deadline.
+- Restart clears orphaned generated files.
+
+These results reflect local tests completed during development.
 
 ## Limitations
 
 - Payment is simulated; no real payment verification exists.
 - The free SQL collector does not yet export the full sample JSON schema.
 - Diagnostic rules are illustrative, not validated maintenance recommendations.
-- Report metadata is lost on server restart; physical files remain until cleanup.
+- Report metadata is lost on server restart; generated files are cleared during startup.
+- Each new upload replaces the previous report, even if purchased.
+- The current frontend storage indicators do not independently check physical file existence; this is the final milestone.
+- Deletion removes local files, not previously downloaded copies or securely erased disk sectors.
 - Each anonymous session holds one active report.
 - No production authentication, durable purchase recovery or deployment security.
 
