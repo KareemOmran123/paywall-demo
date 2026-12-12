@@ -541,7 +541,7 @@ class Server(BaseHTTPRequestHandler):
                         return
 
                     print("REPLACED REPORT:", previous_report["report_id"])
-
+                # Temp database holding customer specific report information and references to the physical files.
                 reports[session] = {
                     "report_id": upload_id,
                     "health_score": generated_report["health_score"],

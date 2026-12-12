@@ -4,7 +4,7 @@
         {
             "table_name": "Orders",
             "object_id": 1001,
-            "fragmentation": 10
+            "fragmentation": 80
         },
         {
             "table_name": "Customers",
