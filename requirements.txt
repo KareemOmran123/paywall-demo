@@ -1,0 +1,7 @@
+
+# Python dependencies for Database Paywall Demo V2
+#
+# External packages will be added here as we introduce
+# new functionality throughout the development process.
+#
+# V1 currently uses Python's standard library.
