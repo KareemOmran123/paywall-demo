@@ -1,6 +1,16 @@
 # Python-generated files
 __pycache__/
 *.pyc
+*.pyo
+
+# Local Python virtual environment
+.venv/
+venv/
+
+# Sensitive credentials and environment variables
+.env
+.env.*
+!.env.example
 
 # Customer uploads
 storage/uploads/*
@@ -8,6 +18,21 @@ storage/uploads/*
 # Generated repair scripts
 storage/repair_scripts/*
 
+# Generated customer receipts
+storage/receipts/*
+
 # Preserve empty storage folders
 !storage/uploads/.gitkeep
 !storage/repair_scripts/.gitkeep
+!storage/receipts/.gitkeep
+
+# Local application configuration overrides
+config.local.json
+
+# Application logs
+logs/
+*.log
+
+# Testing artifacts
+.pytest_cache/
+.coverage
