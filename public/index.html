@@ -596,7 +596,7 @@
                 String(seconds).padStart(2, "0")
             );
 
-            const maximum = data.paid ? 300 : 60;
+            const maximum = data.expiry_duration_seconds;
 
             document.getElementById("progressBar").style.width =
                 (data.seconds_remaining / maximum * 100) + "%";

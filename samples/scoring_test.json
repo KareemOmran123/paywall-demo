@@ -1,0 +1,20 @@
+{
+  "tables": [
+    {
+      "table_name": "CriticalTable",
+      "fragmentation": 90
+    },
+    {
+      "table_name": "ThresholdTable",
+      "fragmentation": 70
+    },
+    {
+      "table_name": "WarningTable",
+      "fragmentation": 50
+    },
+    {
+      "table_name": "HealthyTable",
+      "fragmentation": 20
+    }
+  ]
+}

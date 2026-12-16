@@ -1,0 +1,19 @@
+{
+  "reports": {
+    "unpaid_expiry_seconds": 60,
+    "paid_retention_seconds": 300
+  },
+  "uploads": {
+    "max_size_mb": 5
+  },
+  "diagnostics": {
+    "critical_threshold": 70,
+    "warning_threshold": 30,
+    "critical_score_deduction": 20,
+    "warning_score_deduction": 10
+  },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8000
+  }
+}

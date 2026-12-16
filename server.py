@@ -2,18 +2,187 @@
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
 from pathlib import Path
+from dotenv import load_dotenv
 import json
 import secrets
 import time
 import threading
+import os
 
+# Locate configuration file in the main project folder.
+CONFIG_PATH = Path(__file__).parent / "config.json"
 
-# For the demo, we're giving unpaid reports 60 seconds before
-# deleting them. If the user pays, we'll retain the report for
-# another 5 minutes so they have time to download it.
-UNPAID_EXPIRY = 60
-PAID_EXPIRY = 300
+# Load private environment variables from .env file
+load_dotenv(Path(__file__).parent / ".env")
 
+# Retrieve environment variables and optionally require a value
+def get_env_variable(name, required=False):
+
+    value = os.getenv(name)
+
+    if required and not value:
+        raise RuntimeError(
+            f"Missing required environment variable: {name}"
+        )
+
+    return value
+
+# Make sure a configuration setting is a whole number
+# and falls within the range we allow.
+def validate_integer(value, setting_name, minimum, maximum=None):
+
+    if type(value) is not int:
+        raise RuntimeError(
+            f"Configuration error: {setting_name} must be an integer"
+        )
+
+    if value < minimum:
+        raise RuntimeError(
+            f"Configuration error: {setting_name} must be at least {minimum}"
+        )
+
+    if maximum is not None and value > maximum:
+        raise RuntimeError(
+            f"Configuration error: {setting_name} cannot exceed {maximum}"
+        )
+
+# Check that the entire configuration file contains
+# the settings our application needs.
+def validate_config(config):
+
+    # Make sure all required configuration sections exist.
+    required_sections = [
+        "reports",
+        "uploads",
+        "diagnostics",
+        "server"
+    ]
+
+    for section in required_sections:
+        if section not in config or not isinstance(config[section], dict):
+            raise RuntimeError(
+                f"Configuration error: Missing or invalid section '{section}'"
+            )
+
+    # Make sure every required setting exists.
+    required_settings = {
+        "reports": [
+            "unpaid_expiry_seconds",
+            "paid_retention_seconds"
+        ],
+        "uploads": ["max_size_mb"],
+        "diagnostics": [
+            "critical_threshold",
+            "warning_threshold",
+            "critical_score_deduction",
+            "warning_score_deduction"
+        ],
+        "server": ["host", "port"]
+    }
+
+    for section, settings in required_settings.items():
+        for setting in settings:
+            if setting not in config[section]:
+                raise RuntimeError(
+                    f"Configuration error: Missing setting '{section}.{setting}'"
+                )
+
+    # Validate report expiration settings.
+    validate_integer(
+        config["reports"]["unpaid_expiry_seconds"],
+        "reports.unpaid_expiry_seconds",
+        1
+    )
+
+    validate_integer(
+        config["reports"]["paid_retention_seconds"],
+        "reports.paid_retention_seconds",
+        1
+    )
+
+    # Validate upload settings.
+    validate_integer(
+        config["uploads"]["max_size_mb"],
+        "uploads.max_size_mb",
+        1
+    )
+
+    # Validate diagnostic thresholds and deductions.
+    diagnostics = config["diagnostics"]
+
+    for setting in (
+        "critical_threshold",
+        "warning_threshold",
+        "critical_score_deduction",
+        "warning_score_deduction"
+    ):
+        validate_integer(
+            diagnostics[setting],
+            f"diagnostics.{setting}",
+            0,
+            100
+        )
+
+    # Critical threshold must be higher than warning threshold.
+    if diagnostics["critical_threshold"] <= diagnostics["warning_threshold"]:
+        raise RuntimeError(
+            "Configuration error: Critical threshold must be higher than warning threshold"
+        )
+
+    # Validate server settings.
+    if not isinstance(config["server"]["host"], str) or not config["server"]["host"].strip():
+        raise RuntimeError(
+            "Configuration error: server.host must be a non-empty string"
+        )
+
+    validate_integer(
+        config["server"]["port"],
+        "server.port",
+        1,
+        65535
+    )
+
+# Read the application settings when the server starts.
+def load_config():
+
+    try:
+        with CONFIG_PATH.open("r", encoding="utf-8") as config_file:
+            config = json.load(config_file)
+
+    except FileNotFoundError as error:
+        raise RuntimeError("config.json could not be found") from error
+
+    except json.JSONDecodeError as error:
+        raise RuntimeError("config.json contains invalid JSON") from error
+
+    if not isinstance(config, dict):
+        raise RuntimeError("config.json must contain a JSON object")
+
+    # Make sure all settings are valid before application uses them.
+    validate_config(config)
+
+    return config
+
+# Keep the loaded settings available throughout the application.
+CONFIG = load_config()
+
+# Pull report expiration settings from config.json
+UNPAID_EXPIRY = CONFIG["reports"]["unpaid_expiry_seconds"]
+PAID_EXPIRY = CONFIG["reports"]["paid_retention_seconds"]
+
+# Convert the configured upload limit from MB to bytes.
+MAX_UPLOAD_SIZE = CONFIG["uploads"]["max_size_mb"] * 1024 * 1024
+
+# Pull diagnostic scoring rules from config.json.
+CRITICAL_THRESHOLD = CONFIG["diagnostics"]["critical_threshold"]
+WARNING_THRESHOLD = CONFIG["diagnostics"]["warning_threshold"]
+
+CRITICAL_SCORE_DEDUCTION = CONFIG["diagnostics"]["critical_score_deduction"]
+WARNING_SCORE_DEDUCTION = CONFIG["diagnostics"]["warning_score_deduction"]
+
+# Pull server hosting settings from config.json.
+SERVER_HOST = CONFIG["server"]["host"]
+SERVER_PORT = CONFIG["server"]["port"]
 
 # This is essentially our temporary database. All customer
 # reports and repair scripts are held here in limbo.
@@ -61,11 +230,11 @@ def process_output_file(path):
         if not 0 <= fragmentation <= 100:
             raise ValueError("Invalid fragmentation value")
 
-        # For demo anything above or equal to 70% is considered a critical issue.
-        if fragmentation >= 70:
+        # Anything at or above our configured critical threshold is a critical issue.
+        if fragmentation >= CRITICAL_THRESHOLD:
 
             critical_issues += 1
-            health_score -= 20
+            health_score -= CRITICAL_SCORE_DEDUCTION
 
             issues.append(
                 f"{table_name}: {fragmentation}% fragmentation (Critical)"
@@ -78,11 +247,11 @@ def process_output_file(path):
                 f"ALTER INDEX ALL ON [dbo].[{safe_name}] REBUILD;"
             )
 
-        # Anything between 30% and 70% is a warning.
-        elif fragmentation >= 30:
+        # Anything at or above our warning threshold but below critical is a warning.
+        elif fragmentation >= WARNING_THRESHOLD:
 
             warnings += 1
-            health_score -= 10
+            health_score -= WARNING_SCORE_DEDUCTION
 
             issues.append(
                 f"{table_name}: {fragmentation}% fragmentation (Warning)"
@@ -359,6 +528,9 @@ class Server(BaseHTTPRequestHandler):
                     "seconds_remaining": max(
                         0,
                         int(report["expires_at"] - time.monotonic())
+                    ),
+                    "expiry_duration_seconds": (
+                        PAID_EXPIRY if report["paid"] else UNPAID_EXPIRY
                     )
                 })
 
@@ -464,8 +636,8 @@ class Server(BaseHTTPRequestHandler):
                 self.send_json({"error": "No file uploaded"}, 400)
                 return
 
-            # Limit upload size to 5MB
-            if content_length > 5242880:
+            # Check max upload size configured for the application
+            if content_length > MAX_UPLOAD_SIZE:
                 self.send_json({"error": "File too large"}, 413)
                 return
 
@@ -669,9 +841,9 @@ if __name__ == "__main__":
 
     # We're hosting everything locally on our own computer
     # for the purposes of this demonstration.
-    server = HTTPServer(("127.0.0.1", 8000), Server)
+    server = HTTPServer((SERVER_HOST, SERVER_PORT), Server)
 
-    print("Website running at http://localhost:8000")
+    print(f"Website running at http://{SERVER_HOST}:{SERVER_PORT}")
     print("Press Ctrl+C to stop the server.")
 
     # Keep the server running so it can continue receiving

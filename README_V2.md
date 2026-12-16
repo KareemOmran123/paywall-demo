@@ -1,138 +1,229 @@
-# Database Paywall Demo — Version 2.0
+# Database Paywall Demo V2
+
+A local demonstration of a database diagnostic application with a simulated paywall, configurable application settings, and environment variable management.
 
 ## Project Overview
 
-Version 2 builds upon the completed Version 1 database paywall demonstration.
+The application allows a customer to:
 
-The objective is to expand the original application into a more complete customer-facing platform, introducing persistent customer records, email verification, multiple diagnostic products, sandbox payments, automated email delivery and an administrative interface.
+1. Access a free database diagnostic SQL script.
+2. Run the script against their database.
+3. Upload the resulting JSON output.
+4. Receive a brief diagnostic preview.
+5. Purchase access to the complete report.
+6. Download a generated SQL repair script.
 
-**Current status:** Milestone 1 — Development Environment Preparation
+The application currently uses simulated payments and temporary in-memory report storage.
 
-## Version Control
+## Technology
 
-The project uses a milestone-based Git branching strategy.
+- Python 3.12+
+- Standard Python HTTP server
+- HTML, CSS and JavaScript
+- JSON configuration
+- python-dotenv
+- Python unittest
 
-| Branch | Purpose |
-|---|---|
-| `main` | Stable Version 1 |
-| `development/v2` | Integration branch for completed V2 milestones |
-| `milestone/01-prepare-v2` | Milestone 1 development |
+## Project Structure
 
-Version 1 is preserved using the Git tag `v1.0.0`.
+```text
+paywall-demo/
+│
+├── server.py
+├── config.json
+├── requirements.txt
+├── .env
+├── .env.example
+├── README.md
+├── README_V2.md
+├── test_config.py
+│
+├── public/
+│   └── index.html
+│
+├── samples/
+│   ├── database_output.json
+│   └── scoring_test.json
+│
+└── storage/
+    ├── diagnostic_scripts/
+    ├── uploads/
+    └── repair_scripts/
+```
 
-Each V2 milestone is developed independently, tested, committed and merged into `development/v2`. Once all milestones are complete, V2 will be merged into `main`.
+## Getting Started
 
-## Technology Stack
-
-| Technology | Purpose |
-|---|---|
-| Python 3.12.10 | Backend application |
-| HTML, CSS and JavaScript | Frontend |
-| PostgreSQL | Persistent database |
-| pgAdmin | Database management |
-| Stripe | Sandbox payment processing |
-| Brevo | Transactional email delivery |
-| GitHub | Source control |
-
-The application is being developed locally. The target development cost is $0.
-
-## Development Environment
-
-A Python virtual environment is used to isolate project dependencies.
-
-### Create the environment
+### 1. Create a virtual environment
 
 ```powershell
 python -m venv .venv
 ```
 
-### Activate the environment (Windows PowerShell)
+Activate it:
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
 ```
 
-### Install dependencies
+### 2. Install dependencies
 
 ```powershell
-python -m pip install -r requirements.txt
+pip install -r requirements.txt
 ```
 
-### Start the application
+### 3. Configure environment variables
+
+Create a local `.env` file using `.env.example` as the template.
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Actual credentials should be entered into `.env`, never committed to GitHub.
+
+### 4. Configure application settings
+
+Edit `config.json` to control application behavior.
+
+Example:
+
+```json
+{
+  "reports": {
+    "unpaid_expiry_seconds": 60,
+    "paid_retention_seconds": 300
+  },
+  "uploads": {
+    "max_size_mb": 5
+  },
+  "diagnostics": {
+    "critical_threshold": 70,
+    "warning_threshold": 30,
+    "critical_score_deduction": 20,
+    "warning_score_deduction": 10
+  },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8000
+  }
+}
+```
+
+### 5. Start the application
 
 ```powershell
 python server.py
 ```
 
-Open the application at:
+Open:
 
-http://localhost:8000
+http://127.0.0.1:8000
 
-## Configuration and Credentials
+## Configuration Management
 
-The project uses two configuration approaches:
+Application settings are maintained separately from the application code.
 
-- `config.json` will contain ordinary application settings.
-- `.env` will contain private credentials and environment variables.
+The `config.json` file controls:
 
-The `.env.example` file documents the environment variables required by the application.
+| Section | Settings |
+|---|---|
+| Reports | Unpaid expiration and paid retention |
+| Uploads | Maximum upload size |
+| Diagnostics | Critical and warning thresholds and score deductions |
+| Server | Hosting address and port |
 
-Never commit actual API keys, passwords or other private credentials to GitHub.
+Configuration is loaded when the application starts.
 
-## Planned V2 Features
+The application validates configuration values before using them and raises descriptive errors when invalid settings are detected.
 
-1. Preserve Version 1 and prepare the development environment.
-2. Introduce centralized application configuration.
-3. Integrate PostgreSQL for persistent data storage.
-4. Introduce real email delivery through Brevo.
-5. Implement passwordless email verification and permanent customer IDs.
-6. Introduce multiple diagnostic products and categories.
-7. Integrate Stripe Sandbox payment processing.
-8. Implement persistent purchase history and automated email fulfillment.
-9. Build the administrative interface and development/customer display modes.
-10. Complete integration testing and finalize Version 2.
+## Environment Variables
 
-## Customer Experience
+Private credentials and environment-specific settings are stored in `.env`.
 
-The intended customer workflow:
+| Variable | Purpose |
+|---|---|
+| DATABASE_URL | PostgreSQL connection |
+| STRIPE_SECRET_KEY | Stripe payment credentials |
+| STRIPE_WEBHOOK_SECRET | Stripe webhook verification |
+| BREVO_API_KEY | Brevo email delivery |
+| SENDER_EMAIL | Customer email sender |
+| ADMIN_EMAIL | Administrator email |
+| APP_SECRET_KEY | Application security |
 
-1. Enter an email address.
-2. Receive and verify a six-digit confirmation code.
-3. Access the diagnostic product catalog.
-4. Download a free diagnostic SQL script.
-5. Run the script against their own database.
-6. Upload the resulting diagnostic output.
-7. Receive a preliminary health report.
-8. Purchase a customized repair script through Stripe Sandbox.
-9. Receive the repair script and receipt by email.
-10. Return later to retrieve previously purchased reports.
+These variables are prepared for future integrations. PostgreSQL, Stripe and Brevo are not yet connected.
 
-## Security and Data Retention
+The `.env` file is excluded from Git through `.gitignore`.
 
-The application will distinguish between unpaid and purchased reports.
+## Automated Testing
 
-- Unpaid reports expire after a configurable period, initially 60 seconds.
-- Expired temporary files are deleted.
-- Purchased reports and repair scripts are retained for future retrieval.
-- Customer records and transaction history persist across server restarts.
-- Customer access is associated with verified email addresses.
+Configuration and environment variable validation tests are maintained in `test_config.py`.
 
-## Current Development Status
+Run the complete test suite:
 
-**Milestone 1 — Preserve V1 and Prepare V2**
+```powershell
+python -m unittest test_config -v
+```
 
-Completed preparation work:
+The current test suite includes 13 automated tests covering:
 
-- V1 preserved on the `main` branch.
-- V1 version tag created.
-- V2 integration branch established.
-- Dedicated Milestone 1 branch created.
-- Python virtual environment established.
-- Dependency management file created.
-- Git exclusions updated.
-- Environment variable template created.
-- Existing V1 functionality verified inside the new environment.
+- Valid configuration.
+- Missing configuration sections.
+- Missing individual settings.
+- Invalid data types.
+- Invalid report expiration settings.
+- Invalid upload limits.
+- Invalid diagnostic thresholds.
+- Incorrect threshold relationships.
+- Invalid server ports.
+- Empty server addresses.
+- Optional environment variables.
+- Missing required environment variables.
+- Existing environment variables.
 
-**Next milestone:** Central Configuration.
+## Current Application Architecture
 
-Version 2 is currently under development. Planned functionality should not be considered implemented until its corresponding milestone has been completed and tested.
+### Configuration
+
+Application settings are loaded from `config.json` at startup.
+
+### Temporary Report Storage
+
+Reports are currently maintained in Python memory using an in-memory dictionary.
+
+Uploaded output files and generated repair scripts are physically stored in their respective backend folders.
+
+### Paywall
+
+The application uses a simulated payment endpoint.
+
+Unpaid reports are retained for the configured expiration period. Paid reports receive an extended retention period.
+
+### File Cleanup
+
+Expired reports and their associated physical files are automatically deleted.
+
+The current implementation also removes leftover customer files when the server restarts because report metadata is not yet persisted.
+
+## Current Limitations
+
+The following V2 features remain under development:
+
+- PostgreSQL customer and report persistence.
+- Customer email verification.
+- Unique customer identification.
+- Stripe sandbox payment processing.
+- Brevo email delivery.
+- Customer email receipts and repair script delivery.
+- Administrator email notifications.
+- Multiple diagnostic products.
+- Performance and security diagnostic categories.
+- Administrative product management interface.
+- Historical report retrieval.
+
+## Development Notes
+
+V2 development takes place on the `development/v2` branch.
+
+Each milestone is developed on its own branch and merged into `development/v2` after completion.
+
+The `development/v2` branch will eventually be merged into `main` once all V2 milestones are complete.
