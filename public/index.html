@@ -54,6 +54,20 @@
             color: #64748b;
         }
 
+        select {
+            width: 100%;
+            padding: 12px;
+            font-size: 14px;
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            color: #1e293b;
+            background: white;
+        }
+
+        .layout > div { min-width: 0; }
+        #reportId, #results { overflow-wrap: anywhere; }
+        #results { white-space: pre-wrap; margin-top: 12px; }
+        #uploadMessage { color: #334155; }
         .score {
             font-size: 56px;
             font-weight: bold;
@@ -187,7 +201,7 @@
     <h1>Database Paywall Demo</h1>
 
     <p class="subtitle">
-        Anonymous sessions, temporary storage and secure access control.
+        Return to your reports in this browser. Guest access expires after 90 days of inactivity.
     </p>
 
     <div class="layout">
@@ -200,17 +214,13 @@
                 <h2>Database Diagnostics</h2>
 
                 <p class="muted">
-                    Download our free diagnostic script and run it
-                    in your own database environment.
-
-                    Upload the resulting diagnostic output to receive
-                    a free health assessment. No account required.
-
-                    For this demo, use the supplied sample JSON file.
+                    The free SQL script lists tables and IDs. For the demo, upload one
+                    of the supplied sample JSON files to get a free health assessment.
+                    No account required.
                 </p>
 
                 <button class="secondary"
-                        onclick="window.location.href='/api/diagnostic'">
+                        onclick="downloadDiagnostic()">
                     Download Free Diagnostic Script
                 </button>
 
@@ -219,12 +229,18 @@
                        accept=".json"
                        onchange="uploadFile()"
                        hidden>
-                
+
                 <button onclick="document.getElementById('outputFile').click()">
                     Upload Diagnostic Output
                 </button>
 
-                <p class="muted" id="uploadMessage"></p>
+                <p class="muted" id="uploadMessage" role="status"></p>
+                <button class="secondary" id="retry" onclick="sendUpload()" hidden>Retry Upload</button>
+                <h2><label for="history">Report History</label></h2>
+                <select id="history" onchange="selectReport(this.value)">
+                    <option value="">Choose a report</option>
+                </select>
+                <button class="secondary" onclick="newDiagnostic()">New Diagnostic</button>
             </div>
 
             <div class="card">
@@ -248,10 +264,10 @@
 
                 <button class="green" id="payButton"
                         onclick="pay()" disabled>
-                    Unlock Report - $50 (Simulated)
+                    Unlock Report · $50.00 (Simulated)
                 </button>
 
-                <button class="secondary" onclick="getResults()">
+                <button class="secondary" id="resultsButton" onclick="getResults()" disabled>
                     Attempt to Access Private Results
                 </button>
 
@@ -271,7 +287,7 @@
             <div class="card">
                 <div class="label">LIVE BACKEND VISUALIZATION</div>
 
-                <h2>Temporary Report Storage</h2>
+                <h2>Report Storage</h2>
 
                 <div class="row">
                     <span>Anonymous session</span>
@@ -285,7 +301,7 @@
 
                 <div class="row">
                     <span>Storage location</span>
-                    <strong>Memory + Filesystem</strong>
+                    <strong>PostgreSQL + Filesystem</strong>
                 </div>
 
                 <div class="row">
@@ -298,22 +314,19 @@
                     <strong id="scriptStored">No</strong>
                 </div>
 
-               
-                <!-- Show the customer which physical files are currently
-                sitting in our backend storage folders. -->
 
                 <h2>Physical File Storage</h2>
 
                 <div class="file-tree">
 
                     <div class="folder-name">
-                        📁 storage/
+                        Files for this report
                     </div>
 
                     <div class="folder-group">
 
                         <div class="folder-name">
-                            📁 diagnostic_scripts/
+                            Free diagnostic
                         </div>
 
                         <div class="file-entry">
@@ -329,7 +342,7 @@
                     <div class="folder-group">
 
                         <div class="folder-name">
-                            📁 uploads/
+                            Original upload
                         </div>
 
                         <div class="file-entry" id="uploadFilename">
@@ -345,7 +358,7 @@
                     <div class="folder-group">
 
                         <div class="folder-name">
-                            📁 repair_scripts/
+                            Generated repair
                         </div>
 
                         <div class="file-entry" id="repairFilename">
@@ -371,21 +384,12 @@
                     <strong id="access">Denied</strong>
                 </div>
 
-                <h2>Automatic Deletion</h2>
-
-                <div class="timer" id="timer">--:--</div>
-
-                <div class="progress">
-                    <div id="progressBar"></div>
+                <div id="countdown" hidden>
+                    <h2>Time Left to Purchase</h2>
+                    <div class="timer" id="timer"></div>
+                    <div class="progress"><div id="progressBar"></div></div>
                 </div>
-
-                <p class="muted" id="storageMessage">
-                    Waiting for a report to be generated.
-                </p>
-
-                <button class="secondary" onclick="resetDemo()">
-                    Delete Report / Reset Demo
-                </button>
+                <p class="muted" id="storageMessage">Choose a report or upload a sample.</p>
             </div>
 
             <div class="card">
@@ -407,299 +411,240 @@
 
     <script>
 
-        let previouslyStored = false;
+        const el = id => document.getElementById(id);
+        const setText = (id, value) => { el(id).textContent = value; };
+        let selected = null;
         let busy = false;
+        let revision = 0;
+        let pendingUpload = null;
+        let paymentKey = null;
+        let lastHistory = "";
 
-        function setText(id, value) {
-            document.getElementById(id).textContent = value;
+        function choose(id) {
+            selected = id;
+            paymentKey = null;
+            setText("results", "");
+            setText("response", "Waiting for request…");
+            render(null);
         }
 
-        function showResponse(endpoint, status, data) {
-            setText(
-                "response",
-                endpoint + "\nHTTP " + status + "\n\n" +
-                JSON.stringify(data, null, 2)
-            );
+        function render(report) {
+            const paid = report?.paid;
+            const files = report?.files || {};
+            setText("session", report ? "Active guest" : "No selection");
+            setText("reportId", report?.report_id ?? "None");
+            setText("stored", report ? "Yes" : "No");
+            setText("scriptStored", files.repair === "available" ? "Yes" : "No");
+            setText("paid", report ? (paid ? "Paid" : "Unpaid") : "--");
+            setText("access", paid ? "Granted" : "Denied");
+            setText("score", report ? report.health_score + "/100" : "--");
+            setText("critical", report?.critical_issues ?? "--");
+            setText("warnings", report?.warnings ?? "--");
+            setText("uploadFilename", report ? "Diagnostic JSON" : "Empty");
+            setText("repairFilename", report ? "Repair SQL" : "Empty");
+            setText("uploadFileStatus", files.upload ?? "No selection");
+            setText("repairFileStatus", files.repair ?? "No selection");
+            el("payButton").disabled = !report?.purchasable;
+            el("resultsButton").disabled = !report;
+            el("downloadButton").hidden = !paid || files.repair !== "available";
+            el("countdown").hidden = !report?.purchasable;
+            if (report?.purchasable) {
+                const left = report.seconds_remaining;
+                const pad = n => String(n).padStart(2, "0");
+                setText("timer", pad(Math.floor(left / 60)) + ":" + pad(left % 60));
+                el("progressBar").style.width = (left / report.expiry_duration_seconds * 100) + "%";
+            }
+            let status = "No report selected";
+            let message = "Choose a report or upload a sample.";
+            if (paid) {
+                status = files.repair === "available" ? "Report unlocked" : "Paid · repair unavailable";
+                message = "Purchased findings stay unlocked. Paid files have no expiration.";
+            } else if (report?.seconds_remaining === 0) {
+                status = "Purchase window expired";
+                message = "The preview stays in history. Unpaid files expire separately. Upload again to purchase.";
+            } else if (report?.purchasable) {
+                status = "Report locked";
+                message = "When time runs out, both unpaid files are removed. Your preview stays in history.";
+            } else if (report) {
+                status = report.publication === "ready" ? "Files unavailable" : "File publication incomplete";
+                message = "Purchase blocked. Check back after recovery or upload a new sample.";
+            }
+            setText("reportStatus", status);
+            setText("storageMessage", message);
         }
-        
-        // Take the file selected by the customer and send
-        // its actual contents to our backend.
-        async function uploadFile() {
 
-            const file = document.getElementById("outputFile").files[0];
+        function showError(error) {
+            if (error.status === 401) {
+                choose("");
+                lastHistory = "";
+                el("history").replaceChildren(new Option("Choose a report", ""));
+            }
+            setText("uploadMessage", error.status ? error.message : "Unable to reach the server. Please retry.");
+        }
 
-            // Make sure the customer selected a file first.
-            if (!file) {
-                setText("uploadMessage", "Please select a file.");
+        async function request(path, {post = true, file, key, download, inspect = true} = {}) {
+            const headers = {};
+            if (post) headers["X-Demo-Action"] = "explicit";
+            if (key) headers["Idempotency-Key"] = key;
+            if (file) headers["Content-Type"] = "application/json";
+            const response = await fetch(path, {
+                method: post ? "POST" : "GET", headers, body: file, cache: "no-store"
+            });
+            if (response.ok && download) {
+                const link = document.createElement("a");
+                link.href = URL.createObjectURL(await response.blob());
+                link.download = download;
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(link.href), 1000);
                 return;
             }
+            const data = await response.json();
+            if (inspect) setText("response", path + "\nHTTP " + response.status + "\n\n" + JSON.stringify(data, null, 2));
+            if (!response.ok) throw Object.assign(new Error(data.error), {status: response.status});
+            return data;
+        }
 
-            document.getElementById("outputFile").value = "";
-
-            setText("uploadMessage", "Uploading file...");
-
+        async function refresh() {
+            const version = ++revision;
             try {
-
-                // Send the actual file contents to server.py.
-                const response = await fetch("/api/upload", {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json"
-                    },
-                    body: file
+                const data = await request("/api/status", {post: false, inspect: false});
+                if (version !== revision) return;
+                const reports = data.reports;
+                setText("diagnosticFileStatus", data.diagnostic_exists ? "Available" : "Unavailable");
+                if (selected === null) selected = reports[0]?.report_id || "";
+                const report = reports.find(r => r.report_id === selected);
+                if (selected && !report) choose("");
+                const options = reports.map(r => {
+                    const state = r.paid ? "Paid" : !r.seconds_remaining ? "Expired" : r.purchasable ? "Locked" : "Unavailable";
+                    return [new Date(r.created_at).toLocaleString() + " · " + state + " · " + r.report_id.slice(0, 8), r.report_id];
                 });
-
-                const data = await response.json();
-
-                // Display what the backend returned.
-                showResponse("/api/upload", response.status, data);
-
-                if (response.ok) {
-
-                    setText("results", "");
-
-                    document.getElementById("downloadButton").hidden = true;
-
-                    setText("uploadMessage", data.message);
-
-                    // Refresh frontend with newly generated report
-                    await updateStatus();
-                } else {
-                    setText("uploadMessage", data.error);
+                const signature = JSON.stringify(options);
+                if (signature !== lastHistory) {
+                    el("history").replaceChildren(new Option("Choose a report", ""), ...options.map(o => new Option(...o)));
+                    lastHistory = signature;
                 }
-
+                el("history").value = selected;
+                render(report);
             } catch (error) {
-                setText("uploadMessage", "Upload failed.");
-            }
-        }
-        
-        // Update our folder visualization using actual information
-        // returned by the backend rather than hardcoded values.
-        function updateFileVisualization(data) {
-
-            setText(
-                "diagnosticFileStatus",
-                data.diagnostic_exists
-                    ? "Available for free download"
-                    : "Diagnostic script missing"
-            );
-
-            // Display the customer's uploaded file if it exists.
-            setText(
-                "uploadFilename",
-                data.upload_exists
-                    ? "📄 " + data.upload_filename
-                    : "Empty"
-            );
-
-            setText(
-                "uploadFileStatus",
-                data.upload_exists
-                    ? "Stored on backend | " + data.upload_size + " bytes"
-                    : "No active upload"
-            );
-
-            // Display the generated repair script without exposing
-            // its contents before the customer pays.
-            setText(
-                "repairFilename",
-                data.repair_exists
-                    ? "📄 " + data.repair_filename
-                    : "Empty"
-            );
-
-            setText(
-                "repairFileStatus",
-                data.repair_exists
-                    ? (data.paid
-                        ? "Unlocked | " + data.repair_size + " bytes"
-                        : "Locked behind paywall | " + data.repair_size + " bytes")
-                    : "No repair script stored"
-            );
-        }
-
-        // Retrieve actual backend storage status
-        async function updateStatus() {
-
-            const response = await fetch("/api/status", {
-                cache: "no-store"
-            });
-
-            const data = await response.json();
-            updateFileVisualization(data);
-
-            if (!data.stored) {
-
-                if (previouslyStored) {
-                    showResponse("/api/status", response.status, data);
+                if (version === revision) {
+                    render(null);
+                    showError(error);
                 }
-
-                setText("session", "None");
-                setText("reportId", "None");
-                setText("stored", "No");
-                setText("scriptStored", "No");
-                setText("paid", "--");
-                setText("access", "Denied");
-                setText("timer", "00:00");
-                setText("score", "--");
-                setText("critical", "--");
-                setText("warnings", "--");
-
-                setText(
-                    "reportStatus",
-                    previouslyStored
-                        ? "Report deleted"
-                        : "No report generated"
-                );
-
-                setText(
-                    "storageMessage",
-                    "No report or repair script remains in temporary storage."
-                );
-
-                document.getElementById("progressBar").style.width = "0%";
-                document.getElementById("payButton").disabled = true;
-                document.getElementById("downloadButton").hidden = true;
-
-                setText("results", "");
-                previouslyStored = false;
-
-                return;
-            }
-
-            previouslyStored = true;
-
-            setText("session", data.session_id);
-            setText("reportId", data.report_id);
-            setText("stored", "Yes");
-            setText("scriptStored", data.repair_exists ? "Yes" : "No");
-            setText("paid", data.paid ? "Paid" : "Unpaid");
-            setText("access", data.paid ? "Granted" : "Denied");
-
-            setText("score", data.health_score + "/100");
-            setText("critical", data.critical_issues);
-            setText("warnings", data.warnings);
-
-            setText(
-                "reportStatus",
-                data.paid ? "Report unlocked" : "Report locked"
-            );
-
-            document.getElementById("payButton").disabled = data.paid;
-
-            const minutes = Math.floor(data.seconds_remaining / 60);
-            const seconds = data.seconds_remaining % 60;
-
-            setText(
-                "timer",
-                String(minutes).padStart(2, "0") + ":" +
-                String(seconds).padStart(2, "0")
-            );
-
-            const maximum = data.expiry_duration_seconds;
-
-            document.getElementById("progressBar").style.width =
-                (data.seconds_remaining / maximum * 100) + "%";
-
-            setText(
-                "storageMessage",
-                data.paid
-                    ? "Payment confirmed. Report retained for download."
-                    : "Unpaid report will be automatically deleted when the timer expires."
-            );
-        }
-
-        // Attempt to retrieve protected information
-        async function getResults() {
-
-            const response = await fetch("/api/results", {
-                cache: "no-store"
-            });
-
-            const data = await response.json();
-
-            showResponse("/api/results", response.status, data);
-
-            if (response.ok) {
-
-                setText(
-                    "results",
-                    data.issues.join("\n\n")
-                );
-
-                document.getElementById("results").style.whiteSpace =
-                    "pre-wrap";
-
-                document.getElementById("downloadButton").hidden = false;
-
-            } else {
-
-                setText("results", data.error);
-                document.getElementById("downloadButton").hidden = true;
-
             }
         }
 
-        // Simulated payment
-        async function pay() {
-
+        async function action(run) {
+            if (busy) return;
             busy = true;
-
+            ++revision;
+            el("history").disabled = true;
+            setText("uploadMessage", "");
             try {
-                const response = await fetch("/api/pay", {
-                    method: "POST"
-                });
-
-                const data = await response.json();
-
-                showResponse("/api/pay", response.status, data);
-
-                await updateStatus();
-
-                if (response.ok) {
-                    await getResults();
-                }
+                await run();
+            } catch (error) {
+                showError(error);
             } finally {
+                await refresh();
                 busy = false;
+                el("history").disabled = false;
             }
         }
 
-        // Request the actual repair file from the backend. The server checks payment before allowing the download
+        function uploadFile() {
+            const file = el("outputFile").files[0];
+            el("outputFile").value = "";
+            if (!file || busy) return;
+            pendingUpload = {file, key: crypto.randomUUID()};
+            return sendUpload();
+        }
+
+        function clearPendingUpload() {
+            pendingUpload = null;
+            el("retry").hidden = true;
+        }
+
+        function sendUpload() {
+            if (!pendingUpload) return;
+            return action(async () => {
+                el("retry").hidden = true;
+                let data;
+                try {
+                    await request("/api/guest", {inspect: false});
+                    data = await request("/api/upload", pendingUpload);
+                } catch (error) {
+                    if (!error.status || error.status >= 500 || [408, 429].includes(error.status)) {
+                        el("retry").hidden = false;
+                    } else {
+                        clearPendingUpload();
+                        if ([400, 411, 413, 415, 422].includes(error.status)) {
+                            error.message += " Correct the file or select another JSON file.";
+                        } else if (error.status === 409) {
+                            error.message += " Check your history or select another file.";
+                        }
+                    }
+                    throw error;
+                }
+                clearPendingUpload();
+                const response = el("response").textContent;
+                choose(data.report_id);
+                setText("response", response);
+                setText("uploadMessage", data.message);
+            });
+        }
+
+        function downloadDiagnostic() {
+            action(async () => {
+                await request("/api/guest", {inspect: false});
+                await request("/api/diagnostic", {download: "diagnostic.sql"});
+            });
+        }
+
+        function newDiagnostic() {
+            return action(async () => {
+                clearPendingUpload();
+                choose("");
+                await request("/api/reset");
+                setText("uploadMessage", "History retained. Upload another diagnostic output.");
+            });
+        }
+
+        function selectReport(id) {
+            if (!id) return newDiagnostic();
+            action(async () => {
+                choose(id);
+                await request("/api/reports/" + id + "/select");
+            });
+        }
+
+        const route = name => "/api/reports/" + selected + "/" + name;
+
+        async function findings(explicit) {
+            setText("results", "");
+            const data = await request(route("results"), {post: explicit});
+            setText("results", data.issues.join("\n\n") || "No issues found.");
+        }
+
+        function getResults() {
+            action(() => findings(true));
+        }
+
+        function pay() {
+            action(async () => {
+                paymentKey ??= crypto.randomUUID();
+                await request(route("pay"), {key: paymentKey});
+                await findings(false);
+            });
+        }
+
         function downloadScript() {
-            window.location.href = "/api/download";
-        }
-        
-
-        // Delete the customer's report
-        async function resetDemo() {
-
-            busy = true;
-
-            try {
-                const response = await fetch("/api/reset", {
-                    method: "POST"
-                });
-
-                const data = await response.json();
-
-                await updateStatus();
-
-                showResponse("/api/reset", response.status, data);
-            } finally {
-                busy = false;
-            }
+            action(() => request(route("download"), {download: "repair.sql"}));
         }
 
-        // Poll the backend every second
-        setInterval(async () => {
-            if (!busy) {
-                await updateStatus();
-            }
-        }, 1000);
-
-        updateStatus();
-
+        async function poll() {
+            if (!busy) await refresh();
+            setTimeout(poll, 1000);
+        }
+        poll();
     </script>
-
 </body>
 </html>
