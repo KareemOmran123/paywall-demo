@@ -3,6 +3,8 @@
 from copy import deepcopy
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+import secrets
+import re
 import shutil
 import tempfile
 from unittest.mock import MagicMock
@@ -25,6 +27,7 @@ def offline_email(monkeypatch):
         pytest.fail("Unexpected outbound HTTPS connection.")
 
     monkeypatch.setattr("http.client.HTTPSConnection.connect", refuse)
+    monkeypatch.setenv("APP_SECRET_KEY", secrets.token_urlsafe(48))
     for name in ("BREVO_API_KEY", "SENDER_EMAIL", "ADMIN_EMAIL"):
         monkeypatch.delenv(name, raising=False)
 
@@ -36,6 +39,21 @@ def email_env(monkeypatch, offline_email):
     monkeypatch.setenv("SENDER_EMAIL", "sender@example.com")
     monkeypatch.setenv("ADMIN_EMAIL", "admin@example.com")
     return key
+
+
+@pytest.fixture
+def mail(monkeypatch, email_env):
+    """Exercise EmailService and its real ledger, capturing only fictional test mail."""
+    from email_service import Submission
+
+    inbox = {}
+
+    def send(client, operation, sender, recipient, email):
+        inbox[recipient] = re.search(r"Enter ([0-9]{6}) ", email.text)[1]
+        return Submission("accepted", http_status=201, provider_id=f"<{operation}@example.com>")
+
+    monkeypatch.setattr("brevo.BrevoClient.send", send)
+    return inbox
 
 
 @pytest.fixture
@@ -119,9 +137,19 @@ def app(schema, root, clock):
     return service
 
 
+def customer_token(app):
+    """Seed a verified owner for report tests independent of email transport."""
+    with app.connect() as conn:
+        current = sessions.now(conn)
+        customer = conn.execute("""
+            INSERT INTO customers(email, created_at, verified_at) VALUES (%s,%s,%s) RETURNING id
+        """, (uuid4().hex + "@example.com", current, current)).fetchone()
+        return sessions.issue(conn, customer["id"], app.config["auth"], current)
+
+
 @pytest.fixture
 def token(app):
-    return app.guest(None)
+    return customer_token(app)
 
 
 @pytest.fixture

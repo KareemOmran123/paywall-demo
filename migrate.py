@@ -44,7 +44,8 @@ def require_current(conn):
     if pending(conn, migrations()):
         raise RuntimeError("Database migrations required. Run migrate.py after review.")
     for table in ("guest_sessions", "reports", "report_files", "payment_attempts",
-                  "email_messages", "email_delivery_attempts"):
+                  "email_messages", "email_delivery_attempts", "customers",
+                  "customer_sessions", "verification_challenges"):
         if not conn.execute("SELECT to_regclass(%s) AS name", (table,)).fetchone()["name"]:
             raise RuntimeError("Incomplete database schema.")
     guards = conn.execute("""

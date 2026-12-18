@@ -1,4 +1,4 @@
-"""Guest-scoped reports. Explicit actions renew access only on success."""
+"""Customer-scoped reports. Explicit actions renew access only on success."""
 
 from datetime import timedelta
 from hashlib import sha256
@@ -8,12 +8,13 @@ from uuid import uuid4
 import psycopg
 from psycopg.types.json import Jsonb
 
+from authentication import Authentication
 from database import get_connection
 from diagnostics import analyze, repair_script
 from lifecycle import Maintenance, files, inspect_file, publish
 from migrate import require_current
 import sessions
-from sessions import RequestError, owner, renew
+from sessions import RequestError, authenticated, renew
 from storage_files import LIVE, Storage
 
 
@@ -23,9 +24,9 @@ def lock_operation(conn, key):
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (int.from_bytes(key.bytes[:8], signed=True),))
 
 
-def owned_report(conn, guest, public_id, *, lock=True):
-    query = "SELECT * FROM reports WHERE guest_session_id = %s AND public_id = %s"
-    report = conn.execute(query + (" FOR UPDATE" if lock else ""), (guest, public_id)).fetchone()
+def owned_report(conn, customer, public_id, *, lock=True):
+    query = "SELECT * FROM reports WHERE customer_id = %s AND public_id = %s"
+    report = conn.execute(query + (" FOR UPDATE" if lock else ""), (customer, public_id)).fetchone()
     if not report:
         raise RequestError(404, "Report not found.")
     return report
@@ -54,31 +55,21 @@ class Reports:
         self.schema = schema
         with self.connect() as conn:
             require_current(conn)
+        self.auth = Authentication(self)
         self.storage = Storage(target, root)
         self.maintenance = Maintenance(self.connect, self.storage)
 
     def connect(self):
         return get_connection(self.target, self.schema)
 
-    def guest(self, token):
-        with self.connect() as conn:
-            if token:
-                try:
-                    owner(conn, token)
-                except RequestError:
-                    pass  # An explicit new guest action can start an unrelated session.
-                else:
-                    return None
-            return sessions.create_guest(conn)
-
     def diagnostic(self, token):
         with self.connect() as conn:
-            guest = owner(conn, token, lock=True)
+            session = authenticated(conn, token, lock=True)
             try:
                 body = self.storage.diagnostic().read_bytes()
             except OSError:
                 raise RequestError(404, "Diagnostic unavailable.") from None
-            renew(conn, guest)
+            renew(conn, session, self.config["auth"])
             return body
 
     def history(self, token):
@@ -86,27 +77,25 @@ class Reports:
             diagnostic = self.storage.diagnostic().is_file()
         except OSError:
             diagnostic = False
-        summaries = []
-        if token is not None:
-            with self.connect() as conn:
-                guest = owner(conn, token)
-                rows = conn.execute("""
-                    SELECT r.public_id, r.created_at, r.health_score, r.critical_issues, r.warnings,
-                           r.publication, r.paid_at, r.unpaid_deadline, r.cleanup_authorized_at,
-                           jsonb_object_agg(f.kind, f.state) AS states
-                    FROM reports r JOIN report_files f ON f.report_id = r.id
-                    WHERE r.guest_session_id = %s GROUP BY r.id ORDER BY r.created_at DESC, r.id DESC
-                """, (guest,)).fetchall()
-                timestamp = sessions.now(conn)
-                summaries = [preview(row, row["states"], timestamp) for row in rows]
-        return dict(diagnostic_exists=diagnostic, reports=summaries)
+        with self.connect() as conn:
+            session = authenticated(conn, token)
+            rows = conn.execute("""
+                SELECT r.public_id, r.created_at, r.health_score, r.critical_issues, r.warnings,
+                       r.publication, r.paid_at, r.unpaid_deadline, r.cleanup_authorized_at,
+                       jsonb_object_agg(f.kind, f.state) AS states
+                FROM reports r JOIN report_files f ON f.report_id = r.id
+                WHERE r.customer_id = %s GROUP BY r.id ORDER BY r.created_at DESC, r.id DESC
+            """, (session["customer_id"],)).fetchall()
+            timestamp = sessions.now(conn)
+            summaries = [preview(row, row["states"], timestamp) for row in rows]
+        return dict(customer_id=session["customer_id"], diagnostic_exists=diagnostic, reports=summaries)
 
     def summary(self, token, public_id, *, select=False):
         with self.connect() as conn:
-            guest = owner(conn, token, lock=select)
-            report = owned_report(conn, guest, public_id, lock=select)
+            session = authenticated(conn, token, lock=select)
+            report = owned_report(conn, session["customer_id"], public_id, lock=select)
             if select:
-                renew(conn, guest)
+                renew(conn, session, self.config["auth"])
             states = {row["kind"]: row["state"] for row in conn.execute(
                 "SELECT kind, state FROM report_files WHERE report_id = %s", (report["id"],))}
             return preview(report, states, sessions.now(conn))
@@ -118,15 +107,15 @@ class Reports:
         staged = []
         try:
             with self.connect() as conn:
-                guest = owner(conn, token, lock=True)
+                session = authenticated(conn, token, lock=True)
                 lock_operation(conn, key)
                 prior = conn.execute("""
-                    SELECT r.public_id, r.guest_session_id, f.sha256 FROM reports r
+                    SELECT r.public_id, r.customer_id, f.sha256 FROM reports r
                     JOIN report_files f ON f.report_id = r.id AND f.kind = 'upload'
                     WHERE r.upload_key = %s
                 """, (key,)).fetchone()
                 if prior:
-                    if prior["guest_session_id"] != guest or prior["sha256"] != sha256(body).digest():
+                    if prior["customer_id"] != session["customer_id"] or prior["sha256"] != sha256(body).digest():
                         raise RequestError(409, "Upload key unavailable.")
                     public_id = prior["public_id"]
                 else:
@@ -142,30 +131,30 @@ class Reports:
                                     expected_size=len(data), sha256=sha256(data).digest())
                         self.storage.stage(file, data)
                         staged.append(file)
-                    owner(conn, token)
-                    self._insert(conn, guest, public_id, key, result, staged)
+                    authenticated(conn, token)
+                    self._insert(conn, session["customer_id"], public_id, key, result, staged)
         except (psycopg.Error, OSError, RuntimeError, RequestError):
             if not staged or not self._committed(key, staged):
                 raise
         with self.connect() as conn:
-            guest = owner(conn, token, lock=True)
-            report = owned_report(conn, guest, public_id)
+            session = authenticated(conn, token, lock=True)
+            report = owned_report(conn, session["customer_id"], public_id)
             ready = publish(conn, self.storage, report)
             if ready:
-                renew(conn, guest)
+                renew(conn, session, self.config["auth"])
         if not ready:
             raise RequestError(503, "Report saved. File publication incomplete. Check history or retry.")
         return {"report_id": str(public_id), "message": "Report saved."}
 
-    def _insert(self, conn, guest, public_id, key, result, staged):
+    def _insert(self, conn, customer, public_id, key, result, staged):
         timestamp = sessions.now(conn)
         deadline = timestamp + timedelta(seconds=self.config["reports"]["unpaid_expiry_seconds"])
         report_id = conn.execute("""
-            INSERT INTO reports (public_id, upload_key, guest_session_id, diagnostic_code,
+            INSERT INTO reports (public_id, upload_key, customer_id, diagnostic_code,
                 diagnostic_version, result_schema_version, result, health_score, critical_issues,
                 warnings, unpaid_deadline, created_at)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
-        """, (public_id, key, guest, result["diagnostic_code"], result["diagnostic_version"],
+        """, (public_id, key, customer, result["diagnostic_code"], result["diagnostic_version"],
               result["result_schema_version"], Jsonb(result), result["health_score"],
               result["critical_issues"], result["warnings"], deadline, timestamp)).fetchone()["id"]
         for file in staged:
@@ -192,33 +181,33 @@ class Reports:
 
     def results(self, token, public_id, *, explicit):
         with self.connect() as conn:
-            guest = owner(conn, token, lock=explicit)
-            report = owned_report(conn, guest, public_id, lock=explicit)
+            session = authenticated(conn, token, lock=explicit)
+            report = owned_report(conn, session["customer_id"], public_id, lock=explicit)
             if not report["paid_at"]:
                 raise RequestError(403, "Payment required.")
             if explicit:
-                renew(conn, guest)
+                renew(conn, session, self.config["auth"])
             return report["result"]
 
     def download(self, token, public_id):
         with self.connect() as conn:
-            guest = owner(conn, token, lock=True)
-            report = owned_report(conn, guest, public_id)
+            session = authenticated(conn, token, lock=True)
+            report = owned_report(conn, session["customer_id"], public_id)
             if not report["paid_at"]:
                 raise RequestError(403, "Payment required.")
             repair = next(f for f in files(conn, report["id"]) if f["kind"] == "repair")
             body = inspect_file(conn, self.storage, repair)
             if body is not None:
-                renew(conn, guest)
+                renew(conn, session, self.config["auth"])
         if body is None:
             raise RequestError(409, "Repair unavailable. Purchased findings remain accessible.")
         return body
 
     def pay(self, token, public_id, key):
         with self.connect() as conn:
-            guest = owner(conn, token, lock=True)
+            session = authenticated(conn, token, lock=True)
             lock_operation(conn, key)
-            report = owned_report(conn, guest, public_id)
+            report = owned_report(conn, session["customer_id"], public_id)
             prior = conn.execute("""
                 SELECT report_id, status, failure_code FROM payment_attempts WHERE idempotency_key = %s
             """, (key,)).fetchone()
@@ -232,7 +221,7 @@ class Reports:
             else:
                 failure = self._purchase(conn, report, key)
                 if not failure:
-                    renew(conn, guest)
+                    renew(conn, session, self.config["auth"])
         if failure:
             raise RequestError(409, "Purchase unavailable. Upload a new diagnostic output.")
         return True

@@ -193,6 +193,46 @@
             color: #64748b;
         }
 
+        [hidden] { display: none !important; }
+
+        #signIn {
+            width: min(100%, 460px);
+            margin: 5vh auto;
+        }
+
+        #signIn h2 { margin: 10px 0; font-size: 24px; }
+        #signIn label { display: block; font-size: 14px; font-weight: bold; margin-top: 22px; }
+        #signIn input {
+            display: block;
+            width: 100%;
+            margin: 8px 0;
+            font: 16px Arial, sans-serif;
+            padding: 12px;
+            border: 1px solid #94a3b8;
+            border-radius: 6px;
+            color: #1e293b;
+        }
+
+        #signIn #code {
+            font: bold 26px Consolas, monospace;
+            text-align: center;
+            letter-spacing: 0.42em;
+            padding-left: calc(12px + 0.42em);
+        }
+        #expiry { font-variant-numeric: tabular-nums; text-align: center; }
+        #authMessage { font-size: 14px; line-height: 1.5; margin-bottom: 0; }
+        #authMessage:empty { margin: 0; }
+        #recipient { color: #334155; overflow-wrap: anywhere; }
+        .alternatives, #account { display: flex; gap: 10px; align-items: center; }
+        .alternatives button { padding-inline: 6px; }
+        #account { justify-content: space-between; padding-block: 12px; }
+        #logout { width: auto; margin: 0; flex-shrink: 0; }
+        :focus-visible { outline: 3px solid #2563eb; outline-offset: 3px; }
+        @media (max-width: 480px) {
+            body { margin: 0 auto; padding: 14px; }
+            .card { padding: 18px; }
+            h1 { font-size: 26px; }
+        }
     </style>
 </head>
 
@@ -200,11 +240,38 @@
 
     <h1>Database Paywall Demo</h1>
 
-    <p class="subtitle">
-        Return to your reports in this browser. Guest access expires after 90 days of inactivity.
-    </p>
+    <p class="subtitle">Check database health and return to your saved reports.</p>
 
-    <div class="layout">
+    <section class="card" id="signIn" aria-labelledby="authHeading">
+        <div class="label">CUSTOMER ACCESS</div>
+        <h2 id="authHeading">Sign in to run a diagnostic</h2>
+        <form id="emailForm" onsubmit="requestCode(); return false">
+            <p class="muted">New and returning customers use the same sign-in. We’ll email you a six-digit code.</p>
+            <label for="email">Email address</label>
+            <input type="email" id="email" autocomplete="email" required maxlength="254">
+            <button id="requestButton" disabled>Send verification code</button>
+        </form>
+        <form id="codeForm" onsubmit="verifyCode(); return false" hidden>
+            <p class="muted">Use the latest code for <strong id="recipient"></strong> in this browser.</p>
+            <label for="code">Six-digit verification code</label>
+            <input id="code" type="text" inputmode="numeric" autocomplete="one-time-code"
+                   pattern="[0-9]{6}" maxlength="6" required aria-describedby="expiry">
+            <div class="muted" id="expiry"></div>
+            <button id="verifyButton">Verify and sign in</button>
+            <div class="alternatives">
+                <button class="secondary" type="button" id="resend" onclick="requestCode()">Resend code</button>
+                <button class="secondary" type="button" id="change" onclick="changeEmail()">Change email</button>
+            </div>
+        </form>
+        <p id="authMessage" role="status">Checking access…</p>
+    </section>
+
+    <div id="account" class="card" hidden>
+        <strong id="identity"></strong>
+        <button class="secondary" id="logout" onclick="signOut()">Sign out</button>
+    </div>
+
+    <div class="layout" id="workflow" hidden>
 
         <!-- CUSTOMER SIDE -->
         <div>
@@ -216,7 +283,6 @@
                 <p class="muted">
                     The free SQL script lists tables and IDs. For the demo, upload one
                     of the supplied sample JSON files to get a free health assessment.
-                    No account required.
                 </p>
 
                 <button class="secondary"
@@ -290,7 +356,7 @@
                 <h2>Report Storage</h2>
 
                 <div class="row">
-                    <span>Anonymous session</span>
+                    <span>Verified customer</span>
                     <strong id="session">None</strong>
                 </div>
 
@@ -420,6 +486,137 @@
         let paymentKey = null;
         let lastHistory = "";
 
+        let customer = null;
+        let expiresAt = 0;
+        let resendAt = 0;
+        let checking = true;
+
+        function clearCustomer() {
+            ++revision;
+            customer = null;
+            choose(null);
+            clearPendingUpload();
+            el("outputFile").value = "";
+            lastHistory = "";
+            el("history").replaceChildren(new Option("Choose a report", ""));
+            el("history").value = "";
+            el("workflow").hidden = el("account").hidden = true;
+            el("signIn").hidden = false;
+            for (const id of ["timer", "uploadMessage", "identity", "diagnosticFileStatus"]) setText(id, "");
+            el("progressBar").style.width = "0";
+        }
+
+        function changeEmail() {
+            el("code").value = "";
+            el("codeForm").hidden = true;
+            el("emailForm").hidden = false;
+            setText("recipient", "");
+            setText("authHeading", "Sign in to run a diagnostic");
+            setText("authMessage", "");
+            expiresAt = resendAt = 0;
+            el("email").focus();
+        }
+
+        function signedOut(message) {
+            clearCustomer();
+            el("email").value = "";
+            changeEmail();
+            setText("authMessage", message);
+        }
+
+        function showCode(data) {
+            if (data.email) el("email").value = data.email;
+            setText("recipient", el("email").value);
+            setText("authHeading", "Check your email");
+            setText("authMessage", data.uncertain
+                ? "Delivery is uncertain. If your code arrives, enter it here. Check spam before resending."
+                : "");
+            el("emailForm").hidden = true;
+            el("codeForm").hidden = false;
+            el("code").value = "";
+            expiresAt = Date.now() + data.expires_in * 1000;
+            resendAt = Date.now() + data.resend_in * 1000;
+            el("code").focus();
+            updateControls();
+        }
+
+        function updateControls() {
+            el("requestButton").disabled = checking || busy;
+            el("email").readOnly = busy;
+            el("logout").disabled = busy;
+            if (el("codeForm").hidden) return;
+            const seconds = end => Math.max(0, Math.ceil((end - Date.now()) / 1000));
+            const left = seconds(expiresAt);
+            const wait = seconds(resendAt);
+            el("verifyButton").disabled = busy || !left;
+            el("change").disabled = busy;
+            el("resend").disabled = busy || wait > 0;
+            el("code").readOnly = busy;
+            if (!left) el("code").value = "";
+            setText("expiry", left ? "Code expires in " + Math.floor(left / 60) + ":" +
+                String(left % 60).padStart(2, "0") : "Code expired. Request a new one.");
+            setText("resend", wait ? "Resend in " + wait + "s" : "Resend code");
+        }
+
+        const authRequest = (name, fields) => request("/api/auth/" + name, {
+            inspect: false, post: name !== "pending", file: fields && JSON.stringify(fields)
+        });
+
+        async function signInAction(message, run) {
+            if (busy || checking) return;
+            busy = true;
+            ++revision;
+            updateControls();
+            setText("authMessage", message);
+            try {
+                await run();
+            } catch (error) {
+                setText("authMessage", error.status ? error.message :
+                    "Connection lost. Reload to check your sign-in before requesting another code.");
+            } finally {
+                busy = false;
+                updateControls();
+            }
+        }
+
+        function requestCode() {
+            if (!el("codeForm").hidden && Date.now() < resendAt) return;
+            return signInAction("Sending code…", async () => {
+                el("code").value = "";
+                await authRequest("start");
+                showCode(await authRequest("request", {email: el("email").value}));
+            });
+        }
+
+        function verifyCode() {
+            if (Date.now() >= expiresAt) return;
+            return signInAction("Verifying…", async () => {
+                const fields = {email: el("email").value, code: el("code").value};
+                el("code").value = "";
+                await authRequest("verify", fields);
+                el("email").value = "";
+                setText("recipient", "");
+                el("codeForm").hidden = true;
+                await refresh();
+            });
+        }
+
+        async function signOut() {
+            if (busy) return;
+            busy = true;
+            ++revision;
+            updateControls();
+            try {
+                await authRequest("logout");
+                signedOut("Signed out. Verify your email to return to your reports.");
+            } catch {
+                setText("uploadMessage", "Sign-out could not be confirmed. Please try again.");
+            } finally {
+                busy = false;
+                updateControls();
+            }
+        }
+
         function choose(id) {
             selected = id;
             paymentKey = null;
@@ -431,7 +628,7 @@
         function render(report) {
             const paid = report?.paid;
             const files = report?.files || {};
-            setText("session", report ? "Active guest" : "No selection");
+            setText("session", customer ?? "Signed out");
             setText("reportId", report?.report_id ?? "None");
             setText("stored", report ? "Yes" : "No");
             setText("scriptStored", files.repair === "available" ? "Yes" : "No");
@@ -475,9 +672,8 @@
 
         function showError(error) {
             if (error.status === 401) {
-                choose("");
-                lastHistory = "";
-                el("history").replaceChildren(new Option("Choose a report", ""));
+                signedOut("Your session ended. Verify your email to continue.");
+                return;
             }
             setText("uploadMessage", error.status ? error.message : "Unable to reach the server. Please retry.");
         }
@@ -486,6 +682,7 @@
             const headers = {};
             if (post) headers["X-Demo-Action"] = "explicit";
             if (key) headers["Idempotency-Key"] = key;
+            if (path === "/api/upload") headers["X-Demo-Customer"] = String(customer);
             if (file) headers["Content-Type"] = "application/json";
             const response = await fetch(path, {
                 method: post ? "POST" : "GET", headers, body: file, cache: "no-store"
@@ -509,6 +706,14 @@
             try {
                 const data = await request("/api/status", {post: false, inspect: false});
                 if (version !== revision) return;
+                if (customer !== data.customer_id) {
+                    clearCustomer();
+                    customer = data.customer_id;
+                    setText("identity", "Customer #" + customer);
+                    setText("response", JSON.stringify({authenticated: true, customer_id: customer}, null, 2));
+                    el("workflow").hidden = el("account").hidden = false;
+                    el("signIn").hidden = true;
+                }
                 const reports = data.reports;
                 setText("diagnosticFileStatus", data.diagnostic_exists ? "Available" : "Unavailable");
                 if (selected === null) selected = reports[0]?.report_id || "";
@@ -527,16 +732,29 @@
                 render(report);
             } catch (error) {
                 if (version === revision) {
-                    render(null);
-                    showError(error);
+                    if (checking && error.status === 401) {
+                        signedOut("");
+                        try {
+                            const data = await authRequest("pending");
+                            if (data.email) showCode(data);
+                        } catch {
+                            setText("authMessage", "Cannot check for a pending code. Reload to retry.");
+                        }
+                    } else if (customer === null) {
+                        signedOut("Could not load your account. Reload this page to try again.");
+                    } else {
+                        render(null);
+                        showError(error);
+                    }
                 }
             }
         }
 
         async function action(run) {
-            if (busy) return;
+            if (busy || customer === null) return;
             busy = true;
             ++revision;
+            updateControls();
             el("history").disabled = true;
             setText("uploadMessage", "");
             try {
@@ -544,8 +762,9 @@
             } catch (error) {
                 showError(error);
             } finally {
-                await refresh();
+                if (customer !== null) await refresh();
                 busy = false;
+                updateControls();
                 el("history").disabled = false;
             }
         }
@@ -553,7 +772,7 @@
         function uploadFile() {
             const file = el("outputFile").files[0];
             el("outputFile").value = "";
-            if (!file || busy) return;
+            if (!file || busy || customer === null) return;
             pendingUpload = {file, key: crypto.randomUUID()};
             return sendUpload();
         }
@@ -569,7 +788,6 @@
                 el("retry").hidden = true;
                 let data;
                 try {
-                    await request("/api/guest", {inspect: false});
                     data = await request("/api/upload", pendingUpload);
                 } catch (error) {
                     if (!error.status || error.status >= 500 || [408, 429].includes(error.status)) {
@@ -594,7 +812,6 @@
 
         function downloadDiagnostic() {
             action(async () => {
-                await request("/api/guest", {inspect: false});
                 await request("/api/diagnostic", {download: "diagnostic.sql"});
             });
         }
@@ -641,7 +858,9 @@
         }
 
         async function poll() {
-            if (!busy) await refresh();
+            if (!busy && (checking || customer !== null)) await refresh();
+            checking = false;
+            updateControls();
             setTimeout(poll, 1000);
         }
         poll();
