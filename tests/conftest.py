@@ -5,6 +5,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 import shutil
 import tempfile
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
@@ -16,6 +17,48 @@ from reports import Reports
 from server import CONFIG
 import sessions
 from storage_files import disposable_root
+
+
+@pytest.fixture(autouse=True)
+def offline_email(monkeypatch):
+    def refuse(*args, **kwargs):
+        pytest.fail("Unexpected outbound HTTPS connection.")
+
+    monkeypatch.setattr("http.client.HTTPSConnection.connect", refuse)
+    for name in ("BREVO_API_KEY", "SENDER_EMAIL", "ADMIN_EMAIL"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def email_env(monkeypatch, offline_email):
+    key = uuid4().hex
+    monkeypatch.setenv("BREVO_API_KEY", key)
+    monkeypatch.setenv("SENDER_EMAIL", "sender@example.com")
+    monkeypatch.setenv("ADMIN_EMAIL", "admin@example.com")
+    return key
+
+
+@pytest.fixture
+def wire(monkeypatch, email_env):
+    """Every provider exchange uses a mock before DNS or TLS."""
+    factory = MagicMock()
+    monkeypatch.setattr("brevo.HTTPSConnection", factory)
+    return factory
+
+
+@pytest.fixture
+def response():
+    import json
+
+    def make(status=201, data=None, **headers):
+        reply = MagicMock()
+        reply.__enter__.return_value = reply
+        reply.status = status
+        reply.getheader.side_effect = headers.get
+        reply.read.return_value = data if isinstance(data, bytes) else json.dumps(data).encode()
+        return reply
+
+    return make
 
 
 def schema_ddl(conn, schema, *, drop=False):

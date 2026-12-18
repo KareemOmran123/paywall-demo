@@ -11,6 +11,7 @@ from uuid import UUID
 
 import psycopg
 
+from email_config import validate_email_settings
 from reports import Reports
 from sessions import LIFETIME, RequestError
 from storage_files import check_path
@@ -57,7 +58,8 @@ def validate_config(config):
         "reports",
         "uploads",
         "diagnostics",
-        "server"
+        "server",
+        "email"
     ]
 
     for section in required_sections:
@@ -136,6 +138,7 @@ def validate_config(config):
         1,
         65535
     )
+    validate_email_settings(config["email"])
 
 # Read the application settings when the server starts.
 def load_config():

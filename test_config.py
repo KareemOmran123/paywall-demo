@@ -25,6 +25,14 @@ class ConfigurationTests(unittest.TestCase):
             "server": {
                 "host": "127.0.0.1",
                 "port": 8000
+            },
+            "email": {
+                "sender_name": "Database Paywall Demo",
+                "timeout_seconds": 10,
+                "max_attempts": 3,
+                "retry_delays_seconds": [2, 5],
+                "max_retry_delay_seconds": 60,
+                "event_days": 30
             }
         }
 

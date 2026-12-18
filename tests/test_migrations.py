@@ -23,15 +23,19 @@ def ledger(schema):
 
 def assert_current(schema):
     rows = ledger(schema)
-    assert [row["version"] for row in rows] == [1, 2]
-    assert [row["name"] for row in rows] == ["core", "integrity_constraints"]
+    assert [row["version"] for row in rows] == [1, 2, 3]
+    assert [row["name"] for row in rows] == ["core", "integrity_constraints", "email_infrastructure"]
+    assert [row["checksum"] for row in rows[:2]] == [
+        "65eab8605d081f92e11aeac04f47d78c4e98e4f9c7fac8a7d09fcb84349b4ddf",
+        "d6ebf6b888e5afe7fcb1df53cdc969087d68c1f6b236411f488dfdaa55ae8580",
+    ]
     assert [row["checksum"] for row in rows] == [entry[1] for entry in migrations().values()]
     with get_connection("test", schema) as conn:
         require_current(conn)
 
 
 def test_fresh_repeat_and_checksum(empty_schema, tmp_path):
-    assert migrate("test", empty_schema) == 2
+    assert migrate("test", empty_schema) == 3
     original = ledger(empty_schema)
     assert migrate("test", empty_schema) == 0
     assert_current(empty_schema)
@@ -82,9 +86,12 @@ def purchase_rows(schema):
         """).fetchall()
 
 
-def test_upgrade_preserves_existing_purchase(empty_schema, tmp_path, root, sample):
+@pytest.mark.parametrize("version", [1, 2])
+def test_upgrade_preserves_existing_purchase(empty_schema, tmp_path, root, sample, version):
     shutil.copy(MIGRATIONS / "001_core.sql", tmp_path)
-    assert migrate("test", empty_schema, tmp_path) == 1
+    if version == 2:
+        shutil.copy(MIGRATIONS / "002_integrity_constraints.sql", tmp_path)
+    assert migrate("test", empty_schema, tmp_path) == version
     initial = ledger(empty_schema)
     with get_connection("test", empty_schema) as conn:
         insert_purchase(conn, sample)
@@ -94,9 +101,9 @@ def test_upgrade_preserves_existing_purchase(empty_schema, tmp_path, root, sampl
         Reports(CONFIG, target="test", schema=empty_schema, root=root)
     assert not list(root.iterdir())
     assert ledger(empty_schema) == initial
-    assert migrate("test", empty_schema) == 1
+    assert migrate("test", empty_schema) == 3 - version
     assert_current(empty_schema)
-    assert ledger(empty_schema)[:1] == initial
+    assert ledger(empty_schema)[:version] == initial
     assert migrate("test", empty_schema) == 0
     assert purchase_rows(empty_schema) == before
 
@@ -115,6 +122,27 @@ def test_invalid_legacy_record_aborts_upgrade_without_data_loss(empty_schema, tm
     assert purchase_rows(empty_schema) == before
 
 
+def test_email_ddl_failure_preserves_002(empty_schema, tmp_path, sample):
+    for name in ("001_core.sql", "002_integrity_constraints.sql"):
+        shutil.copy(MIGRATIONS / name, tmp_path)
+    assert migrate("test", empty_schema, tmp_path) == 2
+    with get_connection("test", empty_schema) as conn:
+        insert_purchase(conn, sample)
+    initial, before = ledger(empty_schema), purchase_rows(empty_schema)
+    # Inject a failure after the new DDL in an unapplied, disposable copy.
+    name = "003_email_infrastructure.sql"
+    body = (MIGRATIONS / name).read_text(encoding="utf-8")
+    (tmp_path / name).write_text(body + "\nSELECT 1 / 0;", encoding="utf-8")
+    with pytest.raises(psycopg.errors.DivisionByZero):
+        migrate("test", empty_schema, tmp_path)
+    with get_connection("test", empty_schema) as conn:
+        for table in ("email_messages", "email_delivery_attempts"):
+            assert conn.execute("SELECT to_regclass(%s) AS t", (table,)).fetchone()["t"] is None
+    assert ledger(empty_schema) == initial and purchase_rows(empty_schema) == before
+    assert migrate("test", empty_schema) == 1
+    assert_current(empty_schema)
+
+
 @pytest.mark.parametrize("code", ["", "   ", "\t\r\n ", "\u00a0\u2003"])
 def test_blank_code_rejected(schema, sample, code):
     with get_connection("test", schema) as conn:
@@ -126,13 +154,14 @@ def test_blank_code_rejected(schema, sample, code):
 
 def test_failed_batch_rolls_back_and_reapplies(empty_schema, tmp_path):
     shutil.copytree(MIGRATIONS, tmp_path, dirs_exist_ok=True)
-    (tmp_path / "003_bad.sql").write_text("SELECT 1 / 0")
+    (tmp_path / "004_bad.sql").write_text("SELECT 1 / 0")
     with pytest.raises(psycopg.errors.DivisionByZero):
         migrate("test", empty_schema, tmp_path)
     with get_connection("test", empty_schema) as conn:
         assert not conn.execute("SELECT to_regclass('schema_migrations') AS ledger").fetchone()["ledger"]
         assert not conn.execute("SELECT to_regclass('reports') AS reports").fetchone()["reports"]
-    assert migrate("test", empty_schema) == 2
+        assert not conn.execute("SELECT to_regclass('email_messages') AS mail").fetchone()["mail"]
+    assert migrate("test", empty_schema) == 3
     assert_current(empty_schema)
     original = ledger(empty_schema)
     with pytest.raises(psycopg.errors.DivisionByZero):
@@ -148,7 +177,7 @@ def test_concurrent_migration(empty_schema):
         return migrate("test", empty_schema)
 
     with ThreadPoolExecutor(2) as pool:
-        assert sorted(f.result() for f in [pool.submit(run), pool.submit(run)]) == [0, 2]
+        assert sorted(f.result() for f in [pool.submit(run), pool.submit(run)]) == [0, 3]
     assert_current(empty_schema)
 
 
@@ -158,5 +187,5 @@ def test_rollback_disposable_schema_and_reapply(schema):
     with get_connection("test") as conn:
         schema_ddl(conn, schema, drop=True)
         schema_ddl(conn, schema)
-    assert migrate("test", schema) == 2
+    assert migrate("test", schema) == 3
     assert_current(schema)
