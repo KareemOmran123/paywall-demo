@@ -1,0 +1,2 @@
+# Pin the bytes covered by catalog SHA-256 checksums on Windows.
+storage/diagnostic_scripts/*-v*.sql text eol=lf

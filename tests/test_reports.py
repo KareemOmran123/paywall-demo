@@ -46,7 +46,7 @@ def test_renewal_and_exact_expiry(app, token, report, clock):
 
 
 def test_snapshot_restart_and_isolation(app, token, report, sample, clock):
-    expected = analyze(sample, app.config["diagnostics"])
+    expected = analyze(sample, app.config["diagnostics"], version=2)
     app.pay(token, report, uuid4())
     app.config["diagnostics"]["critical_threshold"] = 95
     app.config["reports"]["unpaid_expiry_seconds"] = 120
@@ -165,10 +165,10 @@ def test_ownership_and_file_constraints(app, report):
         with pytest.raises(psycopg.errors.ForeignKeyViolation), conn.transaction():
             conn.execute("""INSERT INTO reports (public_id, upload_key, guest_session_id, diagnostic_code,
                 diagnostic_version, result_schema_version, result, health_score, critical_issues,
-                warnings, unpaid_deadline, created_at)
+                warnings, unpaid_deadline, created_at, product_name, price_minor, currency)
                 SELECT gen_random_uuid(), gen_random_uuid(), -1, diagnostic_code, diagnostic_version,
                 result_schema_version, result, health_score, critical_issues, warnings, unpaid_deadline,
-                created_at FROM reports""")
+                created_at, product_name, price_minor, currency FROM reports""")
         with pytest.raises(psycopg.errors.CheckViolation), conn.transaction():
             conn.execute("UPDATE reports SET warnings=warnings+1")
 

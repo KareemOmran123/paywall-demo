@@ -10,6 +10,7 @@ from uuid import UUID
 
 LIVE = Path(__file__).absolute().parent / "storage"
 LOCATIONS = {"upload": ("uploads", ".json"), "repair": ("repair_scripts", ".sql")}
+MAX_SCRIPT_BYTES = 1024 * 1024
 
 
 class UnsafePath(OSError):
@@ -18,6 +19,24 @@ class UnsafePath(OSError):
 
 class InvalidFile(OSError):
     pass
+
+
+def artifact_name(code, version):
+    if (not isinstance(code, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", code)
+            or type(version) is not int or not 1 <= version <= 2147483647):
+        raise UnsafePath()
+    return f"{code}-v{version}.sql"
+
+
+def validate_script(data):
+    if not isinstance(data, bytes) or not 0 < len(data) <= MAX_SCRIPT_BYTES:
+        raise InvalidFile()
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeError:
+        raise InvalidFile() from None
+    if not text.strip() or any(not ch.isprintable() and ch not in "\t\n\r" for ch in text):
+        raise InvalidFile()
 
 
 def check_path(path, *, directory=False):
@@ -62,8 +81,39 @@ class Storage:
             folder = check_path(self.root / name, directory=True)
             folder.mkdir(exist_ok=True)
 
-    def diagnostic(self):
-        return check_path(self.root / "diagnostic_scripts" / "diagnostic.sql")
+    def script_path(self, version):
+        name = artifact_name(version["product_code"], version["version"])
+        if version["artifact_name"] != name:
+            raise UnsafePath()
+        return check_path(self.root / "diagnostic_scripts" / name)
+
+    def read_script(self, version):
+        with self.script_path(version).open("rb") as source:
+            data = source.read(MAX_SCRIPT_BYTES + 1)
+        if not 0 < len(data) <= MAX_SCRIPT_BYTES or sha256(data).digest() != version["artifact_sha256"]:
+            raise InvalidFile()
+        return data
+
+    def save_script(self, version, data):
+        # Only a server-derived name is used. An interrupted transaction may
+        # have left identical bytes. Never overwrite or remove another file.
+        validate_script(data)
+        if sha256(data).digest() != version["artifact_sha256"]:
+            raise InvalidFile()
+        path = self.script_path(version)
+        try:
+            output = path.open("xb")
+        except FileExistsError:
+            self.read_script(version)
+            return
+        try:
+            with output:
+                output.write(data)
+                output.flush()
+                os.fsync(output.fileno())
+        except OSError:
+            self.script_path(version).unlink(missing_ok=True)
+            raise
 
     def path(self, file, *, staged=False):
         key = file["storage_key"]

@@ -5,21 +5,36 @@ simulated paywall for detailed findings and a generated SQL repair script.
 
 ## Project Overview
 
-[The original V1 demo](README.MD) is preserved at `v1.0.0`. Milestone 5
-uses email verification for both registration and return visits. Enter an
-email address, request a six-digit code and verify it in the same browser.
-The page shows the permanent customer ID and saved reports. Download the
-diagnostic, upload a sample and optionally purchase individual repairs.
-Sign out when finished. **Use fictional diagnostic data only.** Accounts,
-reports, complete results, payment history and paid files remain indefinitely.
+[The original V1 demo](README.MD) is preserved at `v1.0.0`. Milestone 6
+offers two fictional SQL Server demonstrations. Neither measures a real
+database's health or security. **Use fictional data only.**
+
+1. Browse the public catalog. Select a diagnostic or sign in for report history.
+2. Verify a six-digit email code in the same browser. A signed-in customer
+   can proceed directly. The page retains the selected product and version.
+3. Download the free SQL and run it locally if desired. Save the single result
+   cell as UTF-8 JSON, or use the matching file in `samples/`. Both active
+   scripts return fixed examples. The application never runs a diagnostic
+   or repair against any database.
+4. Upload the JSON. View the free score and issue counts. Each simulated
+   purchase unlocks the findings and commented repair for just that report.
+5. Choose **Change product** to browse again. Select any earlier report from
+   **Report History**. Sign out when finished. Accounts, complete results,
+   payment history and paid files remain indefinitely.
+
+| Category | Product | Download and matching sample | Repair |
+| --- | --- | --- | ---: |
+| Performance | Index Fragmentation Analysis | `fragmentation-v2.sql` and `fragmentation-v2.json` | USD 50.00 |
+| Security | Database Security Assessment | `security-v1.sql` and `security-v1.json` | USD 50.00 |
 
 | V2 status | Scope |
 | --- | --- |
 | Milestones 1 and 2 completed | V1 preservation, environment setup and centralized configuration |
 | Milestone 3 completed | Owner browser acceptance and technical approval recorded. Commit `6a4581e` merged in `bb8cbd3` |
 | Milestone 4 merged and functionally accepted | Owner verified live Brevo delivery and reconciliation. 301 distinct automated checks passed. Comprehensive independent review is deferred until after the V2 demonstration |
-| Milestone 5 implemented, awaiting owner testing and review | Migration 004 tested in isolated schemas only. Development remains at 003 until the owner applies the upgrade |
-| Milestones 6–10 planned | Products, Stripe test payments, dashboard, local administration and final testing |
+| Milestone 5 merged and functionally accepted | Migration 004, all ten tables, 367 distinct automated checks and 11/11 owner browser tests confirmed. Merged in `7114413` |
+| Milestone 6 accepted by the owner | Owner applied migration 005 to development, confirmed all 13 tables and completed [manual browser acceptance](#milestone-6-manual-acceptance). 449 distinct automated checks passed |
+| Milestones 7–10 planned | Stripe test payments, dashboard, local administration and final testing |
 
 The [V2 roadmap](PLANS.md) covers the full customer journey and approval
 requirements. V2 will remain local.
@@ -33,12 +48,13 @@ requirements. V2 will remain local.
   a migrated development database. Integration tests require their own database.
 - The existing unittest cases also run under pytest.
 - The server and owner utility use standard-library HTTPS for Brevo.
-  Authentication uses Python's secrets, hmac and hashlib modules. Milestone 5
-  adds no dependency. Node.js 22 is used for standalone frontend tests.
+  Authentication uses Python's secrets, hmac and hashlib modules. Milestone 6
+  adds no dependencies, settings or environment variables. Node.js 22 runs
+  the standalone frontend tests.
 
 ## Project Structure
 
-This working tree includes local Milestone 5 files. The virtual environment,
+This working tree includes local Milestone 6 files. The virtual environment,
 Git metadata and generated caches are omitted.
 
 ```text
@@ -51,7 +67,9 @@ paywall-demo/
 │   ├── 001_core.sql
 │   ├── 002_integrity_constraints.sql
 │   ├── 003_email_infrastructure.sql
-│   └── 004_customer_auth.sql
+│   ├── 004_customer_auth.sql
+│   └── 005_diagnostic_catalog.sql
+├── catalog.py            (catalog queries, draft storage and publication)
 ├── authentication.py     (challenges, rate limits, verification and transfer)
 ├── email_config.py       (settings and single-address validation)
 ├── email_templates.py    (in-memory plain text and HTML)
@@ -70,6 +88,7 @@ paywall-demo/
 ├── pytest.ini
 ├── .env                  (private, local only)
 ├── .env.example
+├── .gitattributes        (stable LF checkout for versioned SQL)
 ├── .gitignore
 ├── README.MD             (V1)
 ├── README_V2.md
@@ -85,6 +104,7 @@ paywall-demo/
 │   ├── test_brevo.py
 │   ├── test_email_service.py
 │   ├── test_diagnostics.py
+│   ├── test_catalog.py
 │   ├── test_reports.py
 │   ├── test_storage.py
 │   ├── test_lifecycle.py
@@ -99,11 +119,16 @@ paywall-demo/
 │
 ├── samples/
 │   ├── database_ouput.json
-│   └── scoring_test.json
+│   ├── scoring_test.json
+│   ├── fragmentation-v2.json
+│   └── security-v1.json
 │
 └── storage/
     ├── diagnostic_scripts/
-    │   └── diagnostic.sql
+    │   ├── diagnostic.sql         (original legacy file)
+    │   ├── fragmentation-v1.sql   (historical)
+    │   ├── fragmentation-v2.sql
+    │   └── security-v1.sql
     ├── uploads/
     │   └── .gitkeep
     └── repair_scripts/
@@ -225,7 +250,8 @@ unsafe test setting stops integration tests. There is no development fallback.
 ### 4. Apply the reviewed migrations explicitly
 
 A fresh database receives `001_core.sql`, `002_integrity_constraints.sql`,
-`003_email_infrastructure.sql` and `004_customer_auth.sql` in one transaction. The runner checks the
+`003_email_infrastructure.sql`, `004_customer_auth.sql` and
+`005_diagnostic_catalog.sql` in one transaction. The runner checks the
 entire applied prefix and applies only the missing versions in order.
 Migration 002 requires a diagnostic code with a non-whitespace character.
 A report's payment cannot precede report creation. An attempt's completion
@@ -233,25 +259,36 @@ cannot precede attempt creation. Equal timestamps are valid.
 
 Migration 003 adds two email tables, indexes and deferred consistency
 checks. It leaves guest, report, file and payment data and migrations 001
-and 002 untouched. The server and email store require all four versions,
+and 002 untouched. The server and email store require all five versions,
 their tables and enabled consistency triggers. If existing rows violate a new
 constraint, the upgrade rolls back. Preserve the data and ledger and have
 the owner and architect review the conflicting records before retrying.
 
-**The owner has applied 001–003 to development.** Migration 004 is pending
-owner review and execution. It adds `customers`, `customer_sessions` and
+**The owner has applied 001–005 to development.** Migration 004 adds
+`customers`, `customer_sessions` and
 `verification_challenges`, plus indexes and foreign keys. It makes
 `reports.guest_session_id` nullable and adds `customer_id`, `original_guest_id`
 and `transferred_at`. Existing rows retain their guest owner. Exactly one
 current owner is required. The existing `immutable_report` trigger uses a
 revised `preserve_report` function that permits the single recorded guest
 transfer while retaining snapshot and deadline protections. No data or files
-are removed. The SQL and normalized checksums of 001–003 are unchanged.
+are removed.
+
+**Migration 005** adds three catalog tables for a
+total of 13 application tables including the ledger. It seeds two categories,
+two products and three published versions. The existing diagnostic code and
+version pair becomes a foreign key. Original reports remain associated with
+fragmentation v1. Temporary column defaults backfill the original product name,
+5,000 minor units and USD, then are removed for new inserts. Unknown historical
+code or version pairs abort the upgrade for review. No report JSON, files,
+IDs, deadlines, file states, ownership, guest provenance, payments or access
+rights are rewritten. The SQL and normalized checksums of 001–004 are unchanged.
 
 For a new installation or a reviewed upgrade, only the owner runs the
 development command. Stop the local server and email commands, verify the
 development setting privately and preserve a matched database and file
-backup. Run from the project root. A database at 003 receives one migration.
+backup. Keep the reviewed versioned SQL files in place. Run from the project
+root. A database at 004 receives one migration.
 An up-to-date database receives zero. This command sends no email.
 
 ```powershell
@@ -259,7 +296,7 @@ An up-to-date database receives zero. This command sends no email.
 ```
 
 Expect `Verified development database. Applied 1 migration(s).` when upgrading
-from 003. The development command targets the public schema. For automated
+from 004. The development command targets the public schema. For automated
 testing, run pytest. It uses only random, disposable schemas on the verified
 test connection. No manual test migration is needed.
 
@@ -275,7 +312,7 @@ dropped during commit, rerun the same target command to check the ledger and
 apply only missing work. For an already committed faulty change, keep the
 application stopped, preserve a matched database and file backup, and prepare
 a reviewed forward migration. Destructive development rollback or restoration
-requires separate owner approval. Code that knows only 003 rejects the 004
+requires separate owner approval. Code that knows only 004 rejects the 005
 ledger. Keep the email history and operation IDs intact. An older backup can
 omit emails already accepted externally. Reconcile with Brevo before allowing
 any further submission after restoration. Never start the old destructive server on
@@ -334,7 +371,7 @@ This example matches the repository defaults.
 | --- | --- |
 | Reports | Unpaid file duration in whole seconds, 1 to 2,147,483,647. The deadline is fixed at acceptance. Changes affect new reports only |
 | Uploads | Positive whole MiB up to 1024. Keep the 5 MiB default for local use because processing uses memory |
-| Diagnostics | Integer thresholds and deductions from 0 through 100. Critical must exceed warning |
+| Diagnostics | Fragmentation thresholds and deductions are integers from 0 through 100. Critical must exceed warning. Security deductions live in the published version |
 | Server | IPv4 loopback only, port 1–65535. Keep the same hostname when returning with a cookie |
 | Code lifetime | 600 seconds. Use whole minutes expressed in seconds, 60–86400, to match the email template |
 | Incorrect attempts and resend | 5 guesses per challenge (1–10), 60 seconds between requests to one address (1–3600) |
@@ -378,65 +415,76 @@ and verified the following behavior in the browser and PostgreSQL.
 | Interrupted upload | Retrying after the server interruption created exactly one new report, bringing the total to three. |
 | Invalid JSON | The page displayed a correction message and hid Retry Upload. The report count remained three. |
 
-## Milestone 5 manual acceptance checklist
+The owner accepted Milestone 5 after 11/11 browser checks, including real
+verification mail, permanent customer IDs, returning access, guest transfer,
+customer isolation, simulated payments and restarts.
 
-Run after review, backup and the owner migration above. The browser's
-**Send verification code** and **Resend code** actions contact live Brevo.
-Use only mailboxes you control. Do not copy codes or cookie contents into
-notes or screenshots. Leave existing guest cookies intact.
+## Milestone 6 manual acceptance
 
-1. Use the same browser profile and hostname used for the earlier guest
-   workflow. Confirm that diagnostics, uploads and history are unavailable
-   before sign-in. Enter the intended owner's email, request one code and
-   check the cooldown. Reload once. The pending form should return without
-   sending again. Check a wrong entry, then enter the received six digits.
-2. Confirm the customer ID. The first successful registration in a fresh
-   schema normally receives 1001. PostgreSQL sequence gaps are valid. If
-   the prior active guest cookie was present at request and verification,
-   check all earlier reports, including paid repairs and expired previews.
-   A missing or expired cookie leaves earlier guest reports unclaimed.
-3. Run the diagnostic checks below. Sign out. Verify the report selection,
-   results, pending upload, inspector and ID clear. Reload and confirm access
-   is still blocked. After the cooldown, verify the same address with different
-   letter case. Check for the same ID, purchases and history.
-4. In a private browser verify a different controlled address. Confirm a
-   distinct ID, separate history and denied access to the first customer's
-   report URL. Return using the first address after signing out. Verify that
-   its history is available without any guest cookie.
-5. In a signed-out browser exercise Change email, resend after the countdown,
-   an old code, and expiry. Check that only the latest unexpired code works.
-   Stay within the configured hourly limits. Check that polling never issues
-   a cookie. For the session boundary checks, the automated suite uses a
-   controlled clock without altering development settings.
+**The owner completed browser acceptance** after applying migration 005 to
+`paywall_demo` and confirming all 13 expected PostgreSQL tables. The owner
+verified scoring, repair generation and simulated purchases for both Index
+Fragmentation Analysis and Database Security Assessment. Unpaid files expired
+while historical reports remained available. Authenticated access persisted
+across server restarts.
 
-### Diagnostic checks while signed in
+Independent source-code review is deferred until after the V2 demonstration.
+With no product selected, the diagnostic file status can show `Checking...`.
+This minor display issue can be addressed during Milestone 8 dashboard work.
 
-1. Download the free diagnostic script. It lists SQL Server tables and IDs.
-   The sample script does not produce fragmentation JSON. The server never
-   executes scripts. Use the supplied fictional files for this workflow.
-2. Upload `samples/database_ouput.json` (spelling as stored). Expect 70/100,
-   one critical issue and one warning. Try private results before purchase.
-   Expect HTTP 403 and a preview without table names or repair commands.
-3. Before the unpaid timer expires, simulate the $50.00 purchase. Expect the
-   countdown to disappear and the findings and repair download to unlock.
-   All proposed SQL commands must be commented. No money moves.
-4. Choose **New Diagnostic**. The selection clears and history remains.
-   Upload `samples/scoring_test.json`. Expect 50/100, two critical issues
-   and one warning. The new report is selected and locked independently.
-5. Leave the second report unpaid past its deadline. Expect the preview to
-   remain, purchase to be disabled and both physical file states to become
-   deleted after cleanup. Select the first report again and verify access.
-6. Restart the server and reopen the same origin in the same browser.
-   Check both reports, paid findings and download again. A fresh private
-   browser session should show the sign-in form. Confirm that polling and refreshing
-   the page do not issue a new cookie. Keep cookie contents private.
-7. With the page open, stop the server and choose a sample file. Expect
-   **Retry Upload** to appear while offline. Restart
-   the server and click Retry Upload without reloading the page. Expect one
-   new report. Repeat the offline selection and choose New Diagnostic to
-   discard the pending file. Retry Upload should disappear.
-8. Select an invalid JSON file. Expect a correction message and no retry
-   button. Select a valid sample to start a new upload.
+### Checklist for repeat testing
+
+Use the same browser profile
+and hostname for returning access. The **Send verification code**
+and **Resend code** actions in the browser contact live Brevo. Use mailboxes
+you control. Keep codes and cookies private. Leave earlier customer files intact.
+
+1. Open the site signed out. Check Performance and Security, one product in
+   each, with free diagnostics and simulated USD 50.00 repairs. The sign-in
+   option for history should work even without a selection. No download,
+   upload or private history should be available before verification.
+2. Select Security. Check Database Security Assessment, version 1 and price.
+   Request one code. Reload in the same tab and confirm both the pending
+   form and selection return without a second send. Verify and check the
+   returning customer ID and history. Check the old paid repair and expired
+   preview if available. New accounts normally start at 1001 on a fresh
+   database and sequence gaps are valid.
+3. Download `security-v1.sql`. Inspect its demonstration notice and fixed
+   JSON. Upload `samples/fragmentation-v2.json` while Security is selected.
+   Expect a rejection, no new history item and no retry button.
+4. Upload `samples/security-v1.json`. Expect 40/100, two critical issues
+   and one warning. Try private results before payment and check HTTP 403.
+   The preview must omit database and table names, detailed findings and commands.
+5. Before the timer expires, unlock this report. Check permission, role
+   and configuration findings. Download the repair and match the report
+   ID and security v1. Every command must be commented. No money moves.
+6. Choose **Change product** and select Performance. No new code should be
+   needed. Confirm version 2 and download `fragmentation-v2.sql`. Upload
+   `samples/database_ouput.json` (original spelling) or the tagged
+   `samples/fragmentation-v2.json`. Expect 70/100. Confirm the Security
+   purchase did not unlock this report. Pay separately and inspect the
+   commented index rebuild and reorganize commands.
+7. Choose **New Diagnostic** to clear report selection. Upload
+   `samples/scoring_test.json` under Performance. Expect 50/100. Leave it
+   unpaid beyond the default 60 seconds. After cleanup both file states
+   should show deleted. The preview remains and purchase stays disabled.
+   Check that both paid repairs still download from history.
+8. Return to Security. Try invalid JSON, then a valid file. Check that
+   another unpaid report expires independently and prior entries remain.
+   Reopen a Performance report while Security is selected and verify the
+   preview, price and repair correspond to that historical report.
+9. Restart the server. Check history, previously paid findings and both
+   repairs. With the page open, stop the server once more, select a file,
+   restart and use **Retry Upload** without reloading. Expect one report.
+   Switching products clears a pending retry and preserves saved history.
+10. Sign out and confirm the ID, inspector, results, retry and history clear.
+    In a private window verify a different address. Check separate history
+    and a 404 for the first customer's report URL. Return using the original
+    email after the cooldown. Verify the same ID and reports.
+
+The automated tests cover price edits, deactivation, version replacement,
+corrupt artifacts, ownership races and migration failure. Keep development
+data and published scripts unchanged when testing those conditions.
 
 ## Application architecture
 
@@ -519,20 +567,38 @@ downloads use no-store. No static route serves private storage.
 
 | Request | Behavior |
 | --- | --- |
+| GET /api/catalog | Public active categories and offerings with prices and versions. No credentials, storage paths, scripts or customer data |
 | POST /api/auth/start | Prepare browser and pre-authentication cookies for an explicit request |
 | POST /api/auth/request | Submit the email in JSON and return expiry and resend timing |
 | GET /api/auth/pending | Recover an outstanding form for the bound browser without sending mail |
 | POST /api/auth/verify | Submit email and six digits in JSON to establish the customer session |
 | POST /api/auth/logout | Revoke this session and clear its cookie |
 | GET /api/status | Read customer ID, owned history and diagnostic availability without renewal |
-| POST /api/diagnostic | Download the free diagnostic SQL |
-| POST /api/upload | Submit UTF-8 JSON with a positive Content-Length and application/json content type |
+| POST /api/diagnostic | Download the verified active version's SQL as an attachment |
+| POST /api/upload | Submit the selected version's UTF-8 JSON with a positive Content-Length and application/json content type |
 | GET /api/reports/{id} | Read the free preview |
 | POST /api/reports/{id}/select | Select an owned report explicitly |
 | POST /api/reports/{id}/pay | Make a simulated purchase with no client payment fields |
 | GET or POST /api/reports/{id}/results | Read paid results automatically or explicitly, respectively |
 | POST /api/reports/{id}/download | Retrieve the verified paid repair |
-| POST /api/reset | Acknowledge New Diagnostic. Selection lives in the page |
+| POST /api/reset | Clear the page's report selection and pending file. No saved data changes |
+
+The browser sends `X-Diagnostic-Product` and `X-Diagnostic-Version` together
+on both diagnostic POSTs. For example, `security` and `1` select Security v1.
+The code is a lowercase ASCII slug and the version is a canonical positive
+integer. A missing half, malformed value or duplicate header returns 400.
+Omitting both retains the old client route for fragmentation v2 only. It
+uses the same authentication, eligibility and integrity checks. The earlier
+v1 report replay exception below never creates a report. Unknown, inactive,
+draft and superseded choices return 409 for new work. An unavailable or
+damaged artifact returns 503. Neither case falls back to another script.
+
+Only the public selection is kept in the URL fragment (for example
+`#security-v1`). A reload restores it only if still listed. The page reads
+the catalog at entry and when changing products. The server checks again
+on every new operation. If pricing changes while a page is open, check
+the report's own price on the unlock button before confirming. Selection
+never restricts access to a different report in the customer's history.
 
 Report IDs and upload and purchase `Idempotency-Key` values are canonical
 UUID v4 identifiers. The server checks the authenticated customer and specific report on every
@@ -554,8 +620,10 @@ and prompt the user to correct the file or choose another.
 The current request size limit applies before retry lookup. If the limit
 falls below a previously accepted file's size, resubmission returns 413.
 The existing report stays in authorized history with its original access
-rules. Within the limit, the same customer, key and SHA-256 content digest
-identify the original upload. The server reuses the existing report, snapshot,
+rules. Within the limit, the same customer, key, product, version and SHA-256
+content digest identify the original upload. A headerless retry can also
+recover the matching fragmentation v1 operation accepted before 005. Exact
+replays survive product deactivation. The server reuses the existing report, snapshot,
 file records and deadline and can resume interrupted publication. It runs
 current validation and scoring only for new operations. A mismatched customer
 or different content cannot claim the old report.
@@ -566,7 +634,69 @@ Even after a later success, a failed key still returns its original failure.
 A fresh purchase key remains subject to all eligibility checks. A key used
 for another report cannot authorize or disclose that report.
 
-### Diagnostics and persistence
+### Catalog and published versions
+
+- `diagnostic_categories` holds stable codes, display names, descriptions,
+  display order and availability. `diagnostic_products` links each stable
+  product code to a category, description, display name, positive price
+  in integer minor units, currency and availability. Simulated purchases
+  support USD only. No currency conversion is performed.
+- `diagnostic_script_versions` uses the product code and positive version
+  number as its key. It stores an artifact name and SHA-256, an allowlisted
+  evaluator, JSONB processing settings, creation, publication and last
+  activation times. A null publication time means draft. Only published
+  versions can be active. A partial unique index permits one active version
+  per product. A trigger blocks changing published content, contract or
+  publication time and deleting published rows.
+- `GET /api/catalog` lists categories with eligible products in display
+  order. New downloads and uploads hold shared locks on the active category,
+  product and version through the read or report commit. Inactive products
+  and versions remain available for interpreting previous results. No
+  customer route can create, edit or publish a catalog entry.
+- All diagnostic artifacts stay in `storage/diagnostic_scripts/`. The server
+  derives a single filename from the code and version, checks it against
+  the row, rejects links and unsafe paths, and verifies the exact bytes
+  before serving or accepting new output. The repository pins LF endings
+  for these versioned files. Keep the original `diagnostic.sql` and its
+  historical v1 text. That script lists table names and IDs. Both current
+  scripts emit matching fictional JSON. To recover a missing or corrupt
+  file, have the owner restore the exact reviewed bytes from a trusted
+  backup. Never update a published digest to match a changed file.
+
+**Future management.** The internal functions in `catalog.py` operate within
+the caller's verified PostgreSQL transaction. Use `create_category` and
+`update_category` for ordering and availability. `create_product` creates
+an inactive USD product. `update_product` controls its name, description,
+price and availability. `add_draft` accepts a simple SQL filename, UTF-8
+text up to 1 MiB and a supported contract. It uses exclusive creation under
+the derived filename. The input name never becomes a path. An interrupted
+database commit can leave an unreferenced file. Review the row and file,
+retry identical bytes if the row is absent or choose a fresh version.
+Never bulk-delete artifacts. `publish` verifies the artifact and freezes
+the contract. `activate` verifies again and switches versions atomically.
+Enable the product and category for browsing. Keep older versions.
+
+Milestone 9 will expose operator controls. File validation and a digest
+cannot establish SQL safety or evaluator compatibility. The operator must
+review the script and its expected JSON. A compatible product can reuse
+an existing evaluator with its own code and version. A new schema or repair
+algorithm can require reviewed Python code, tests and a new migration to
+extend the allowlist. No uploaded code supplies server logic.
+
+### Output contracts and scoring
+
+New examples carry `diagnostic_code` and integer `diagnostic_version` at the
+top level. Both must exactly match the selected catalog version. A filename
+never selects an evaluator. The server rejects extra keys, duplicates,
+malformed JSON, invalid types and mismatched metadata before staging
+either file. A
+`database_name` is optional for both contracts. Names must be printable,
+nonblank and at most 128 characters.
+
+**Performance** uses `fragmentation-v1` with the published processing source
+`diagnostics` in validated `config.json`. The two legacy samples omit both
+identity fields. Untagged table data is accepted only by the original
+fragmentation contract on v1 or v2, subject to active-version checks.
 
 Supply a `tables` array with a printable, nonblank `table_name` and numeric
 `fragmentation` from 0 to 100 per table. Optional fields are a top-level
@@ -575,12 +705,28 @@ are limited to 128 characters. Extra or duplicate fields, booleans in numeric
 fields and non-finite values are rejected. The fictional score starts at 100
 and floors at zero. By default, 70% and above costs 20 points and proposes
 rebuilding indexes. From 30% up to 70% costs 10 and proposes reorganizing
-indexes. The generator assumes the SQL Server dbo schema.
+indexes. The generator assumes the SQL Server dbo schema, doubles closing
+brackets in identifiers and rejects SQLCMD substitution syntax.
+
+**Security** uses `security-v1`. Its `checks` object requires exactly four
+booleans. True flags an issue. False records a healthy observation.
+`public_write_access` and `excessive_owners` are critical and deduct 25
+points each. `trustworthy_enabled` and `guest_access` are warnings and deduct
+10 each. These integer deductions are stored on the version and may range
+from 0 to 100. Scores start at 100 and floor at zero. Recommendations
+illustrate revoking excessive permissions, removing a fictional role member,
+disabling TRUSTWORTHY and revoking guest access. SQL uses fixed example
+names. Both generators include a report ID and version in new repair
+headers and comment every proposed command.
 
 | Sample | Score | Critical | Warnings | Commented commands |
 | --- | ---: | ---: | ---: | ---: |
 | `database_ouput.json` | 70 | 1 | 1 | 2 |
 | `scoring_test.json` | 50 | 2 | 1 | 3 |
+| `fragmentation-v2.json` | 70 | 1 | 1 | 2 |
+| `security-v1.json` | 40 | 2 | 1 | 3 |
+
+### Historical reports and payment
 
 - `schema_migrations` stores version, name, checksum and applied time.
 - `guest_sessions` retains historical guest ownership and provenance.
@@ -591,11 +737,17 @@ indexes. The generator assumes the SQL Server dbo schema.
 - Each report keeps an immutable JSONB snapshot with healthy observations,
   findings, validated metadata, recommendations, ordered commands, scoring
   rules and versions. Relational preview columns must match the snapshot.
+  The report's product code and version identify its published evaluator.
+  The name, result schema version, price and currency are frozen at creation.
+  A database trigger checks new snapshots against published versions and
+  product terms. Report access never recalculates historical findings.
   The database holds no extra archive of raw upload bytes.
 - `report_files` keeps exactly one upload and one repair per report. It stores
   server-generated UUID keys, sizes, SHA-256 digests and per-file state.
 - `payment_attempts` supports pending, succeeded, failed and cancelled states.
-  The only provider is simulated. Each attempt is for 5,000 USD minor units.
+  The only provider is simulated. Each attempt uses the original report
+  price. A composite foreign key enforces the amount and currency for the
+  specific report. Completed attempts cannot be rewritten or deleted.
   A partial unique index permits one success per report. Deferred checks
   require the success timestamp and report payment to agree at commit.
 
@@ -843,50 +995,54 @@ node --test tests/test_frontend.js
 git diff --check
 ```
 
-Milestone 4 passed 294 pytest cases and seven standalone frontend checks,
-or 301 distinct checks. The Milestone 5 Windows run passed **355 pytest
-cases and 12 frontend checks**, or **367 distinct checks**. All 16
-overlapping unittest cases passed. No tests were skipped. The existing
-Windows pytest temp and cache directories were inaccessible to the runner.
-For the recorded successful full run the test process used a fresh temp
-directory and disabled the pytest cache. To reproduce that setup in a fresh
-PowerShell window, run this before the pytest command above.
+### Milestone 6 verification record
+
+The Windows baseline on `7114413` passed 355 pytest cases, 16 overlapping
+unittest cases and 12 standalone frontend tests (367 distinct checks).
+The final Milestone 6 run passed **433 pytest cases and 16 standalone
+frontend checks**, or **449 distinct checks**, with no skips. The 16
+unittest cases also passed separately and are included in pytest.
+
+Focused commands used during implementation follow. The full run includes
+the later additions to these files.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -v tests/test_migrations.py -x
+.\.venv\Scripts\python.exe -m pytest -v tests/test_diagnostics.py tests/test_reports.py tests/test_lifecycle.py tests/test_concurrency.py tests/test_http.py tests/test_transfer.py -x
+.\.venv\Scripts\python.exe -m pytest -v tests/test_diagnostics.py tests/test_catalog.py -x
+.\.venv\Scripts\python.exe -m pytest -v tests/test_storage.py tests/test_http.py -x
+.\.venv\Scripts\python.exe -m pytest -v tests/test_migrations.py tests/test_catalog.py tests/test_transfer.py tests/test_reports.py -x
+.\.venv\Scripts\python.exe -m pytest -v tests/test_migrations.py -k "004"
+```
+
+- PostgreSQL tests require `DATABASE_URL_TEST`. The connection guard verified
+  the database as `paywall_demo_test`, the loopback endpoint and both
+  identities before schema operations. Fixtures used random disposable
+  schemas and temporary storage. No development migration or customer data
+  was used. Upgrade tests compare the original checksums through 004, full
+  report snapshots, ownership, payment and file rows and actual repair bytes.
+  They cover fresh 001–005, upgrades from 001–004, repeat and concurrent
+  runs, a deliberate 005 rollback, expired files and unknown legacy data.
+- Tests exercise publication, deactivation during upload, a third category,
+  historical pricing, same-key replays, two independent purchases, rejection
+  before staging, unsafe names, integrity failures, cleanup and restart.
+  SQL samples are compared to their JSON as text. Tests never execute them.
+- Authentication tests retain guest proof, verification, cooldown, expiry,
+  concurrency and cross-customer checks. Mail uses fictional settings,
+  mocked provider exchanges and a live HTTPS block. No real email was sent.
+- Node runs the actual page script in a simulated DOM with mocked HTTP.
+  It checks catalog rendering, selection through sign-in and reload, retries,
+  switching, old prices, account changes and private state clearing. Loopback
+  HTTP tests exercise the real handlers. The owner separately completed
+  [manual browser acceptance](#milestone-6-manual-acceptance).
+
+If the Windows pytest cache or default temporary directory is inaccessible,
+the following optional setup from Milestone 5 assigns a fresh test directory
+in the current PowerShell session before running pytest.
 
 ```powershell
 $env:PYTEST_ADDOPTS="-p no:cacheprovider --basetemp=$($env:TEMP.Replace('\','/'))/paywall_pytest_$([guid]::NewGuid().ToString('N'))"
 ```
-
-The following focused runs also exercised the changes during development.
-The full run includes the additional review cases.
-
-```powershell
-.\.venv\Scripts\python.exe -m pytest -v tests/test_migrations.py tests/test_reports.py tests/test_lifecycle.py tests/test_concurrency.py -x
-.\.venv\Scripts\python.exe -m pytest -v tests/test_http.py -x
-.\.venv\Scripts\python.exe -m pytest -v tests/test_authentication.py
-.\.venv\Scripts\python.exe -m pytest -v tests/test_transfer.py tests/test_migrations.py
-```
-
-- Real PostgreSQL tests verify the test identity before setup and cleanup.
-  Only disposable schemas in `paywall_demo_test` and temporary private
-  storage are used. Tests cover fresh 001–004, upgrades from 001, 002 and
-  003, exact checksums through 003, failed DDL rollback, preserved paid
-  and unpaid reports, repeat migration and disabled consistency guards.
-- Auth tests cover registration races, returning IDs, canonical addresses,
-  leading zeros, keyed digests, failed guesses, replay, expiry, cooldown,
-  request limits, outages, interrupted and late submissions, concurrent
-  claims, rollback and revalidation after real lock waits. The tests replace
-  the application key, remove real mail settings and block live HTTPS.
-  EmailService records real test history with mocked provider responses.
-- Earlier guest-only report and lifecycle tests now seed verified owners.
-  HTTP tests sign in through mocked mail, check the fixed cookie lifetime
-  and inspect server renewal separately. Legacy guest fixtures still check
-  the digest, 90-day boundary, paid and expired transfers and isolation.
-  Original cleanup, payment, restart, denial and retry assertions remain.
-- Standalone Node tests run the page script in a simulated DOM. Upload
-  retries now start directly at the authenticated endpoint. Tests also
-  exercise sign-in, double clicks, expiry, pending sign-in recovery,
-  logout and account changes. Live browser rendering and real verification
-  mail remain owner checks. No development records or live email were used.
 
 ## Limitations and next milestones
 
@@ -914,9 +1070,8 @@ Late payment confirmation after cleanup remains a Milestone 7 decision.
 ### Other planned work
 
 Stripe Checkout in test mode requires account setup and owner confirmation
-before Milestone 7. Product
-categories, script versioning, the customer dashboard and local administration
-are planned. Milestone 8 will use Brevo for purchase receipts, verified
+before Milestone 7. The customer dashboard and local administration are
+planned. Milestone 8 will use Brevo for purchase receipts, verified
 customer script delivery and administrator notifications with the purchased
 script. The development inspector stays visible until Milestone 9 adds local
 view management. See [PLANS.md](PLANS.md) for scope.
@@ -925,7 +1080,7 @@ view management. See [PLANS.md](PLANS.md) for scope.
 
 The owner manages milestone branches through GitHub Desktop, integrating
 reviewed milestones into `development/v2` and eventually `main`. The implementation
-branch is `milestone/05-customer-auth`. Codex may inspect Git state only.
+branch is `milestone/06-diagnostic-products`. Codex may inspect Git state only.
 
 Follow [AGENTS.md](AGENTS.md). Inspect existing work, obtain approval for
 the milestone, make focused changes, run the regression suite, update this

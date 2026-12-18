@@ -65,6 +65,22 @@
         }
 
         .layout > div { min-width: 0; }
+        #catalog, #selection, #reportTitle { overflow-wrap: anywhere; }
+        #catalog { row-gap: 0; }
+        #catalog h2 { margin: 0; color: #2563eb; font-size: 16px; }
+        #catalog h3, #selection h2 { margin: 6px 0; font-size: 20px; }
+        #catalog .card { display: flex; flex-direction: column; min-width: 0; }
+        .product { border-top: 1px solid #e2e8f0; padding-top: 12px; margin-top: 16px;
+                   display: flex; flex-direction: column; flex: 1; }
+        .product .muted { margin: 4px 0 18px; flex: 1; font-size: 14px; }
+        .contract { font: bold 13px/1.6 Consolas, monospace; color: #334155; }
+        .product button:hover { background: #1d4ed8; }
+        #selection { display: flex; justify-content: space-between; align-items: center;
+                     border-left: 4px solid #2563eb; gap: 16px; flex-wrap: wrap; }
+        #changeProduct, #historyAccess { width: auto; margin: 0; }
+        #historyAccess { display: block; margin: 0 auto; }
+        #catalogStatus:empty { margin: 0; }
+        #diagnosticName { overflow-wrap: anywhere; }
         #reportId, #results { overflow-wrap: anywhere; }
         #results { white-space: pre-wrap; margin-top: 12px; }
         #uploadMessage { color: #334155; }
@@ -240,9 +256,24 @@
 
     <h1>Database Paywall Demo</h1>
 
-    <p class="subtitle">Check database health and return to your saved reports.</p>
+    <p class="subtitle">Choose a fictional diagnostic. The SQL script and preview are free. Each repair is a separate simulated purchase.</p>
 
-    <section class="card" id="signIn" aria-labelledby="authHeading">
+    <section id="browse" aria-label="Diagnostic catalog">
+        <div class="layout" id="catalog"></div>
+        <p role="status" id="catalogStatus">Loading diagnostics…</p>
+        <button class="secondary" id="historyAccess" onclick="showSignIn()" hidden>Sign in for report history</button>
+    </section>
+
+    <section class="card" id="selection" aria-labelledby="productName" hidden>
+        <div>
+            <div class="label">SELECTED DIAGNOSTIC</div>
+            <h2 id="productName"></h2>
+            <div id="productTerms" class="contract"></div>
+        </div>
+        <button class="secondary" id="changeProduct" onclick="changeProduct()">Change product</button>
+    </section>
+
+    <section class="card" id="signIn" aria-labelledby="authHeading" hidden>
         <div class="label">CUSTOMER ACCESS</div>
         <h2 id="authHeading">Sign in to run a diagnostic</h2>
         <form id="emailForm" onsubmit="requestCode(); return false">
@@ -277,28 +308,21 @@
         <div>
 
             <div class="card">
-                <div class="label">CUSTOMER EXPERIENCE</div>
-                <h2>Database Diagnostics</h2>
-
-                <p class="muted">
-                    The free SQL script lists tables and IDs. For the demo, upload one
-                    of the supplied sample JSON files to get a free health assessment.
-                </p>
-
-                <button class="secondary"
-                        onclick="downloadDiagnostic()">
-                    Download Free Diagnostic Script
-                </button>
-
-                <input type="file"
-                       id="outputFile"
-                       accept=".json"
-                       onchange="uploadFile()"
-                       hidden>
-
-                <button onclick="document.getElementById('outputFile').click()">
-                    Upload Diagnostic Output
-                </button>
+                <div id="diagnosticActions" hidden>
+                    <div class="label">FREE DIAGNOSTIC</div>
+                    <h2 id="diagnosticName"></h2>
+                    <p class="muted">
+                        Run the demonstration script locally and save its output as UTF-8 JSON,
+                        or use the matching sample. Upload only fictional data.
+                    </p>
+                    <button class="secondary" id="getDiagnostic" onclick="downloadDiagnostic()">
+                        Download Free Diagnostic Script
+                    </button>
+                    <input type="file" id="outputFile" accept=".json" onchange="uploadFile()" hidden>
+                    <button id="uploadButton" onclick="document.getElementById('outputFile').click()">
+                        Upload Diagnostic Output
+                    </button>
+                </div>
 
                 <p class="muted" id="uploadMessage" role="status"></p>
                 <button class="secondary" id="retry" onclick="sendUpload()" hidden>Retry Upload</button>
@@ -312,7 +336,8 @@
             <div class="card">
                 <div class="label">FREE PREVIEW</div>
 
-                <h2>Database Health Report</h2>
+                <h2 id="reportTitle">Database Health Report</h2>
+                <div class="contract" id="reportTerms"></div>
 
                 <div class="score" id="score">--</div>
 
@@ -330,7 +355,7 @@
 
                 <button class="green" id="payButton"
                         onclick="pay()" disabled>
-                    Unlock Report · $50.00 (Simulated)
+                    Unlock Report (Simulated)
                 </button>
 
                 <button class="secondary" id="resultsButton" onclick="getResults()" disabled>
@@ -392,12 +417,10 @@
                     <div class="folder-group">
 
                         <div class="folder-name">
-                            Free diagnostic
+                            Selected diagnostic
                         </div>
 
-                        <div class="file-entry">
-                            📄 diagnostic.sql
-                        </div>
+                        <div class="file-entry" id="diagnosticFile">No selection</div>
 
                         <div class="file-status" id="diagnosticFileStatus">
                             Checking...
@@ -490,6 +513,96 @@
         let expiresAt = 0;
         let resendAt = 0;
         let checking = true;
+        let product = null;
+        let catalogRevision = 0;
+
+        const price = item => item.currency + " " + (item.price_minor / 100).toFixed(2);
+        const reference = item => item.code + "-v" + item.version;
+        const terms = item => "Version " + item.version + " · Repair " + price(item);
+
+        function element(tag, text, className = "") {
+            const node = document.createElement(tag);
+            node.textContent = text;
+            node.className = className;
+            return node;
+        }
+
+        function showSignIn() {
+            if (customer !== null) return;
+            el("signIn").hidden = false;
+            el("historyAccess").hidden = true;
+            (el("codeForm").hidden ? el("email") : el("code")).focus();
+        }
+
+        function displayProduct(item) {
+            product = item;
+            el("browse").hidden = !!item;
+            el("selection").hidden = el("diagnosticActions").hidden = !item;
+            setText("productName", item?.name ?? "");
+            setText("productTerms", item ? terms(item) : "");
+            setText("diagnosticName", item ? reference(item) + ".sql" : "");
+            setText("diagnosticFile", item ? reference(item) + ".sql" : "No selection");
+            setText("diagnosticFileStatus", item ? "Integrity checked on request" : "");
+            // The URL fragment contains only a public product code and version.
+            window.history.replaceState(null, "", item ? "#" + reference(item) : window.location.pathname);
+        }
+
+        function selectProduct(item) {
+            if (busy) return;
+            clearPendingUpload();
+            choose("");
+            el("history").value = "";
+            setText("uploadMessage", "");
+            displayProduct(item);
+            if (customer === null) showSignIn();
+            else el("getDiagnostic").focus();
+        }
+
+        function categoryCard(category) {
+            const card = element("section", "", "card");
+            card.append(element("h2", category.name));
+            if (category.description) card.append(element("p", category.description, "muted"));
+            for (const item of category.products) {
+                const section = element("div", "", "product");
+                const select = element("button", "Select diagnostic");
+                select.setAttribute("aria-label", "Select " + item.name);
+                select.onclick = () => selectProduct(item);
+                section.append(element("h3", item.name), element("p", item.description, "muted"),
+                               element("div", terms(item), "contract"), select);
+                card.append(section);
+            }
+            return card;
+        }
+
+        async function loadCatalog() {
+            const revision = ++catalogRevision;
+            el("catalog").replaceChildren();
+            setText("catalogStatus", "Loading diagnostics…");
+            try {
+                const data = await request("/api/catalog", {post: false, inspect: false});
+                if (revision !== catalogRevision) return;
+                el("catalog").replaceChildren(...data.categories.map(categoryCard));
+                setText("catalogStatus", data.categories.length ? "" : "No diagnostics are currently available.");
+                const saved = window.location.hash.slice(1);
+                if (saved) {
+                    const match = data.categories.flatMap(c => c.products).find(p => reference(p) === saved);
+                    displayProduct(match || null);
+                    if (!match) setText("catalogStatus", "This version is unavailable. Choose a current diagnostic.");
+                }
+            } catch {
+                if (revision === catalogRevision) setText("catalogStatus", "Could not load diagnostics. Reload to retry.");
+            }
+        }
+
+        function changeProduct() {
+            if (busy) return;
+            clearPendingUpload();
+            choose("");
+            el("history").value = "";
+            setText("uploadMessage", "");
+            displayProduct(null);
+            return loadCatalog();
+        }
 
         function clearCustomer() {
             ++revision;
@@ -501,8 +614,9 @@
             el("history").replaceChildren(new Option("Choose a report", ""));
             el("history").value = "";
             el("workflow").hidden = el("account").hidden = true;
-            el("signIn").hidden = false;
-            for (const id of ["timer", "uploadMessage", "identity", "diagnosticFileStatus"]) setText(id, "");
+            el("signIn").hidden = !product;
+            el("historyAccess").hidden = !!product;
+            for (const id of ["timer", "uploadMessage", "identity"]) setText(id, "");
             el("progressBar").style.width = "0";
         }
 
@@ -520,11 +634,14 @@
         function signedOut(message) {
             clearCustomer();
             el("email").value = "";
+            if (message) showSignIn();
             changeEmail();
             setText("authMessage", message);
         }
 
         function showCode(data) {
+            el("signIn").hidden = false;
+            el("historyAccess").hidden = true;
             if (data.email) el("email").value = data.email;
             setText("recipient", el("email").value);
             setText("authHeading", "Check your email");
@@ -541,6 +658,7 @@
         }
 
         function updateControls() {
+            for (const id of ["changeProduct", "getDiagnostic", "uploadButton"]) el(id).disabled = busy;
             el("requestButton").disabled = checking || busy;
             el("email").readOnly = busy;
             el("logout").disabled = busy;
@@ -634,6 +752,9 @@
             setText("scriptStored", files.repair === "available" ? "Yes" : "No");
             setText("paid", report ? (paid ? "Paid" : "Unpaid") : "--");
             setText("access", paid ? "Granted" : "Denied");
+            setText("reportTitle", report?.product_name ?? "Database Health Report");
+            setText("reportTerms", report ? "Version " + report.diagnostic_version + " · Repair " + price(report) : "");
+            setText("payButton", report ? "Unlock Report · " + price(report) + " (Simulated)" : "Unlock Report (Simulated)");
             setText("score", report ? report.health_score + "/100" : "--");
             setText("critical", report?.critical_issues ?? "--");
             setText("warnings", report?.warnings ?? "--");
@@ -675,13 +796,19 @@
                 signedOut("Your session ended. Verify your email to continue.");
                 return;
             }
-            setText("uploadMessage", error.status ? error.message : "Unable to reach the server. Please retry.");
+            const message = error.status ? error.message : "Unable to reach the server. Please retry.";
+            setText("uploadMessage", message + (el("retry").hidden ? "" :
+                " Changing products clears this retry. Saved reports stay in history."));
         }
 
-        async function request(path, {post = true, file, key, download, inspect = true} = {}) {
+        async function request(path, {post = true, file, key, download, diagnostic, inspect = true} = {}) {
             const headers = {};
             if (post) headers["X-Demo-Action"] = "explicit";
             if (key) headers["Idempotency-Key"] = key;
+            if (diagnostic) {
+                headers["X-Diagnostic-Product"] = diagnostic.code;
+                headers["X-Diagnostic-Version"] = String(diagnostic.version);
+            }
             if (path === "/api/upload") headers["X-Demo-Customer"] = String(customer);
             if (file) headers["Content-Type"] = "application/json";
             const response = await fetch(path, {
@@ -713,15 +840,16 @@
                     setText("response", JSON.stringify({authenticated: true, customer_id: customer}, null, 2));
                     el("workflow").hidden = el("account").hidden = false;
                     el("signIn").hidden = true;
+                    el("historyAccess").hidden = true;
                 }
                 const reports = data.reports;
-                setText("diagnosticFileStatus", data.diagnostic_exists ? "Available" : "Unavailable");
-                if (selected === null) selected = reports[0]?.report_id || "";
+                if (selected === null) selected = product ? "" : reports[0]?.report_id || "";
                 const report = reports.find(r => r.report_id === selected);
                 if (selected && !report) choose("");
                 const options = reports.map(r => {
                     const state = r.paid ? "Paid" : !r.seconds_remaining ? "Expired" : r.purchasable ? "Locked" : "Unavailable";
-                    return [new Date(r.created_at).toLocaleString() + " · " + state + " · " + r.report_id.slice(0, 8), r.report_id];
+                    const title = r.product_name + " v" + r.diagnostic_version + " · " + state;
+                    return [title + " · " + new Date(r.created_at).toLocaleString() + " · " + r.report_id.slice(0, 8), r.report_id];
                 });
                 const signature = JSON.stringify(options);
                 if (signature !== lastHistory) {
@@ -738,6 +866,7 @@
                             const data = await authRequest("pending");
                             if (data.email) showCode(data);
                         } catch {
+                            showSignIn();
                             setText("authMessage", "Cannot check for a pending code. Reload to retry.");
                         }
                     } else if (customer === null) {
@@ -772,8 +901,8 @@
         function uploadFile() {
             const file = el("outputFile").files[0];
             el("outputFile").value = "";
-            if (!file || busy || customer === null) return;
-            pendingUpload = {file, key: crypto.randomUUID()};
+            if (!file || !product || busy || customer === null) return;
+            pendingUpload = {file, key: crypto.randomUUID(), diagnostic: product};
             return sendUpload();
         }
 
@@ -811,9 +940,10 @@
         }
 
         function downloadDiagnostic() {
-            action(async () => {
-                await request("/api/diagnostic", {download: "diagnostic.sql"});
-            });
+            if (!product) return;
+            return action(() => request("/api/diagnostic", {
+                diagnostic: product, download: reference(product) + ".sql"
+            }));
         }
 
         function newDiagnostic() {
@@ -827,7 +957,7 @@
 
         function selectReport(id) {
             if (!id) return newDiagnostic();
-            action(async () => {
+            return action(async () => {
                 choose(id);
                 await request("/api/reports/" + id + "/select");
             });
@@ -854,7 +984,7 @@
         }
 
         function downloadScript() {
-            action(() => request(route("download"), {download: "repair.sql"}));
+            return action(() => request(route("download"), {download: "repair-" + selected + ".sql"}));
         }
 
         async function poll() {
@@ -863,7 +993,7 @@
             updateControls();
             setTimeout(poll, 1000);
         }
-        poll();
+        loadCatalog().then(poll);
     </script>
 </body>
 </html>

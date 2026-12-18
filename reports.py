@@ -9,6 +9,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from authentication import Authentication
+import catalog
 from database import get_connection
 from diagnostics import analyze, repair_script
 from lifecycle import Maintenance, files, inspect_file, publish
@@ -34,7 +35,9 @@ def owned_report(conn, customer, public_id, *, lock=True):
 
 def preview(report, states, timestamp):
     paid = report["paid_at"] is not None
-    result = {name: report[name] for name in ("health_score", "critical_issues", "warnings", "publication")}
+    result = {name: report[name] for name in (
+        "health_score", "critical_issues", "warnings", "publication", "diagnostic_code",
+        "diagnostic_version", "product_name", "price_minor", "currency")}
     result.update(report_id=str(report["public_id"]), created_at=report["created_at"].isoformat(),
                   paid=paid, files=states, purchasable=False)
     if not paid:
@@ -62,25 +65,24 @@ class Reports:
     def connect(self):
         return get_connection(self.target, self.schema)
 
-    def diagnostic(self, token):
+    def list_catalog(self):
+        with self.connect() as conn:
+            return catalog.listing(conn)
+
+    def diagnostic(self, token, selection=catalog.LEGACY_SELECTION):
         with self.connect() as conn:
             session = authenticated(conn, token, lock=True)
-            try:
-                body = self.storage.diagnostic().read_bytes()
-            except OSError:
-                raise RequestError(404, "Diagnostic unavailable.") from None
+            _, body = catalog.selected(conn, self.storage, *selection)
             renew(conn, session, self.config["auth"])
             return body
 
     def history(self, token):
-        try:
-            diagnostic = self.storage.diagnostic().is_file()
-        except OSError:
-            diagnostic = False
         with self.connect() as conn:
             session = authenticated(conn, token)
+            diagnostic = catalog.available(conn)
             rows = conn.execute("""
                 SELECT r.public_id, r.created_at, r.health_score, r.critical_issues, r.warnings,
+                       r.diagnostic_code, r.diagnostic_version, r.product_name, r.price_minor, r.currency,
                        r.publication, r.paid_at, r.unpaid_deadline, r.cleanup_authorized_at,
                        jsonb_object_agg(f.kind, f.state) AS states
                 FROM reports r JOIN report_files f ON f.report_id = r.id
@@ -100,7 +102,7 @@ class Reports:
                 "SELECT kind, state FROM report_files WHERE report_id = %s", (report["id"],))}
             return preview(report, states, sessions.now(conn))
 
-    def upload(self, token, key, body):
+    def upload(self, token, key, body, selection=None):
         if len(body) > self.config["uploads"]["max_size_mb"] * 1024 * 1024:
             raise RequestError(413, "File too large.")
 
@@ -110,21 +112,32 @@ class Reports:
                 session = authenticated(conn, token, lock=True)
                 lock_operation(conn, key)
                 prior = conn.execute("""
-                    SELECT r.public_id, r.customer_id, f.sha256 FROM reports r
+                    SELECT r.public_id, r.customer_id, f.sha256, r.diagnostic_code, r.diagnostic_version
+                    FROM reports r
                     JOIN report_files f ON f.report_id = r.id AND f.kind = 'upload'
                     WHERE r.upload_key = %s
                 """, (key,)).fetchone()
                 if prior:
-                    if prior["customer_id"] != session["customer_id"] or prior["sha256"] != sha256(body).digest():
+                    saved = (prior["diagnostic_code"], prior["diagnostic_version"])
+                    # A request accepted before 005 had no selection headers.
+                    # Only an exact replay may resolve to that historical v1.
+                    matches = (saved == selection if selection is not None
+                               else saved in (("fragmentation", 1), catalog.LEGACY_SELECTION))
+                    if (prior["customer_id"] != session["customer_id"]
+                            or prior["sha256"] != sha256(body).digest() or not matches):
                         raise RequestError(409, "Upload key unavailable.")
                     public_id = prior["public_id"]
                 else:
                     # An accepted retry uses the original snapshot and staged bytes.
                     # Only a new operation runs today's diagnostic rules.
+                    product, _ = catalog.selected(conn, self.storage, *(selection or catalog.LEGACY_SELECTION))
+                    rules = (self.config["diagnostics"] if product["evaluator"] == "fragmentation-v1"
+                             else product["processing"])
                     try:
-                        result = analyze(body, self.config["diagnostics"])
+                        result = analyze(body, rules, code=product["product_code"],
+                                         version=product["version"], evaluator=product["evaluator"])
                     except (ValueError, RecursionError):
-                        raise RequestError(400, "Invalid diagnostic JSON.") from None
+                        raise RequestError(400, "Invalid diagnostic JSON. Check the product and version.") from None
                     public_id = uuid4()
                     for kind, data in (("upload", body), ("repair", repair_script(public_id, result))):
                         file = dict(kind=kind, storage_key=uuid4(),
@@ -132,7 +145,7 @@ class Reports:
                         self.storage.stage(file, data)
                         staged.append(file)
                     authenticated(conn, token)
-                    self._insert(conn, session["customer_id"], public_id, key, result, staged)
+                    self._insert(conn, session["customer_id"], public_id, key, product, result, staged)
         except (psycopg.Error, OSError, RuntimeError, RequestError):
             if not staged or not self._committed(key, staged):
                 raise
@@ -146,17 +159,18 @@ class Reports:
             raise RequestError(503, "Report saved. File publication incomplete. Check history or retry.")
         return {"report_id": str(public_id), "message": "Report saved."}
 
-    def _insert(self, conn, customer, public_id, key, result, staged):
+    def _insert(self, conn, customer, public_id, key, product, result, staged):
         timestamp = sessions.now(conn)
         deadline = timestamp + timedelta(seconds=self.config["reports"]["unpaid_expiry_seconds"])
         report_id = conn.execute("""
             INSERT INTO reports (public_id, upload_key, customer_id, diagnostic_code,
                 diagnostic_version, result_schema_version, result, health_score, critical_issues,
-                warnings, unpaid_deadline, created_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
+                warnings, unpaid_deadline, created_at, product_name, price_minor, currency)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
         """, (public_id, key, customer, result["diagnostic_code"], result["diagnostic_version"],
               result["result_schema_version"], Jsonb(result), result["health_score"],
-              result["critical_issues"], result["warnings"], deadline, timestamp)).fetchone()["id"]
+              result["critical_issues"], result["warnings"], deadline, timestamp,
+              product["name"], product["price_minor"], product["currency"])).fetchone()["id"]
         for file in staged:
             conn.execute("""
                 INSERT INTO report_files (report_id, kind, storage_key, expected_size, sha256)
@@ -246,8 +260,9 @@ class Reports:
             INSERT INTO payment_attempts
                 (report_id, idempotency_key, amount_minor, currency, status, failure_code,
                  created_at, completed_at, updated_at)
-            VALUES (%s, %s, 5000, 'USD', %s, %s, %s, %s, %s)
-        """, (report["id"], key, "failed" if failure else "succeeded", failure,
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """, (report["id"], key, report["price_minor"], report["currency"],
+              "failed" if failure else "succeeded", failure,
               timestamp, timestamp, timestamp))
         if not failure:
             conn.execute("UPDATE reports SET paid_at = %s, updated_at = %s WHERE id = %s",
