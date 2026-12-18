@@ -190,6 +190,26 @@ def test_only_explicit_success_refreshes(app, sample, clock):
         assert not client.request("/api/status")["reports"]
 
 
+def test_no_email_exposure_or_guest_dependency(app, sample):
+    key = uuid4()
+    with app.connect() as conn:
+        conn.execute("""
+            INSERT INTO email_messages (operation_id, message_type, recipient, sender)
+            VALUES (%s, 'infrastructure_test', 'private@example.com', 'sender@example.com')
+        """, (key,))
+    with serve(app) as client:
+        client.guest()
+        assert client.post("/api/diagnostic", renew=True)
+        report = client.upload(sample)
+        for path in ("/api/status", report):
+            data = json.dumps(client.request(path))
+            for private in ("example.com", str(key), "recipient", "email_messages", "provider_id"):
+                assert private not in data
+        client.post("/api/email", 404)
+        client.request(f"/api/email/{key}", 404)
+        client.post(report + "/results", 403)
+
+
 def test_request_rejections(app):
     with serve(app) as client:
         for change in ({"Host": "example.com"}, {"Origin": "null"}, {"Origin": None},

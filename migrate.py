@@ -43,7 +43,8 @@ def pending(conn, files):
 def require_current(conn):
     if pending(conn, migrations()):
         raise RuntimeError("Database migrations required. Run migrate.py after review.")
-    for table in ("guest_sessions", "reports", "report_files", "payment_attempts"):
+    for table in ("guest_sessions", "reports", "report_files", "payment_attempts",
+                  "email_messages", "email_delivery_attempts"):
         if not conn.execute("SELECT to_regclass(%s) AS name", (table,)).fetchone()["name"]:
             raise RuntimeError("Incomplete database schema.")
     guards = conn.execute("""
@@ -52,10 +53,12 @@ def require_current(conn):
             ('reports'::regclass, 'immutable_report'),
             ('reports'::regclass, 'report_consistency'),
             ('report_files'::regclass, 'file_consistency'),
-            ('payment_attempts'::regclass, 'payment_consistency'))
+            ('payment_attempts'::regclass, 'payment_consistency'),
+            ('email_messages'::regclass, 'email_consistency'),
+            ('email_delivery_attempts'::regclass, 'attempt_consistency'))
     """).fetchone()
-    if guards["total"] != 4:
-        raise RuntimeError("Report consistency checks are missing or disabled.")
+    if guards["total"] != 6:
+        raise RuntimeError("Database consistency checks are missing or disabled.")
 
 
 def migrate(target, schema="public", folder=MIGRATIONS):

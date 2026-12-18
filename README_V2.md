@@ -14,8 +14,8 @@ indefinitely. A lost or expired cookie permanently ends guest access.
 | V2 status | Scope |
 | --- | --- |
 | Milestones 1 and 2 completed | V1 preservation, environment setup and centralized configuration |
-| Milestone 3 accepted | Technical approval, both development migrations and owner browser acceptance recorded. Owner Git commit and merge pending |
-| Milestone 4 planned | Guest access continues. Brevo preparation, readiness confirmation and separate owner authorization are required |
+| Milestone 3 completed | Owner browser acceptance and technical approval recorded. Commit `6a4581e` merged in `bb8cbd3` |
+| Milestone 4 pending review | Guest access continues. The owner applied migration 003 and received one Brevo test email. Delivery refresh and technical and owner approval remain pending |
 | Milestone 5 planned | Permanent verified accounts and transfer of guest reports |
 | Milestones 6–10 planned | Products, Stripe test payments, dashboard, local administration and final testing |
 
@@ -30,10 +30,12 @@ requirements. V2 will remain local.
 - PostgreSQL 18.7 and Psycopg 3 provide persistence. The application needs
   a migrated development database. Integration tests require their own database.
 - The existing unittest cases also run under pytest.
+- The local owner utility uses Python's standard library for outbound HTTPS
+  to Brevo. It adds no dependency, listener or guest-facing email feature.
 
 ## Project Structure
 
-This working tree includes local Milestone 3 files. The virtual environment,
+This working tree includes local Milestone 4 files. The virtual environment,
 Git metadata and generated caches are omitted.
 
 ```text
@@ -44,7 +46,14 @@ paywall-demo/
 ├── migrate.py
 ├── migrations/
 │   ├── 001_core.sql
-│   └── 002_integrity_constraints.sql
+│   ├── 002_integrity_constraints.sql
+│   └── 003_email_infrastructure.sql
+├── email_config.py       (settings and single-address validation)
+├── email_templates.py    (in-memory plain text and HTML)
+├── email_service.py      (submission, backoff and status refresh)
+├── email_store.py        (operation and attempt transactions)
+├── brevo.py              (HTTPS client and event mapping)
+├── email_tool.py         (local owner commands)
 ├── sessions.py           (guest ownership and renewal)
 ├── diagnostics.py        (validation, scoring and commented SQL)
 ├── reports.py            (upload, previews, purchases and paid access)
@@ -67,6 +76,9 @@ paywall-demo/
 │   ├── conftest.py
 │   ├── test_guard.py
 │   ├── test_migrations.py
+│   ├── test_email.py
+│   ├── test_brevo.py
+│   ├── test_email_service.py
 │   ├── test_diagnostics.py
 │   ├── test_reports.py
 │   ├── test_storage.py
@@ -134,10 +146,10 @@ if (-not (Test-Path -LiteralPath .env)) {
 }
 ```
 
-The server and migration runner use `database.py` to load the private
+The server, email tool and migration runner use `database.py` to load the private
 `.env` file. Enter credentials only there. Keep values out of chat, logs,
-documentation and Git. Only the two database variables are used in Milestone 3.
-The other names in the template are reserved for later work.
+documentation and Git. Guest diagnostics need no email credentials.
+The Stripe and application secret names remain reserved for future work.
 
 | Variable | Purpose |
 |---|---|
@@ -145,9 +157,9 @@ The other names in the template are reserved for later work.
 | DATABASE_URL_TEST | Isolated database `paywall_demo_test` for PostgreSQL integration tests |
 | STRIPE_SECRET_KEY | Stripe payment credentials |
 | STRIPE_WEBHOOK_SECRET | Stripe webhook verification |
-| BREVO_API_KEY | Brevo email delivery |
-| SENDER_EMAIL | Customer email sender |
-| ADMIN_EMAIL | Administrator email |
+| BREVO_API_KEY | Standard Brevo REST key for sending and looking up events |
+| SENDER_EMAIL | Verified transactional sender |
+| ADMIN_EMAIL | Only live test recipient |
 | APP_SECRET_KEY | Application security |
 
 #### Development database
@@ -198,28 +210,35 @@ unsafe test setting stops integration tests. There is no development fallback.
 
 ### 4. Apply the reviewed migrations explicitly
 
-A fresh database receives `001_core.sql` and then
-`002_integrity_constraints.sql` in one transaction. If the ledger already
-contains 001, the runner verifies its name and checksum and applies only 002.
+A fresh database receives `001_core.sql`, `002_integrity_constraints.sql`
+and `003_email_infrastructure.sql` in one transaction. The runner checks the
+entire applied prefix and applies only the missing versions in order.
 Migration 002 requires a diagnostic code with a non-whitespace character.
 A report's payment cannot precede report creation. An attempt's completion
 cannot precede attempt creation. Equal timestamps are valid.
 
-Startup rejects a schema with only 001. If existing rows violate a new
+Migration 003 adds two email tables, indexes and deferred consistency
+checks. It leaves guest, report, file and payment data and migrations 001
+and 002 untouched. The server and email store require all three versions,
+their tables and enabled consistency triggers. If existing rows violate a new
 constraint, the upgrade rolls back. Preserve the data and ledger and have
 the owner and architect review the conflicting records before retrying.
 
-The owner has already applied both migrations to the local development
-database. No further migration is needed for this milestone on that installation.
-For a fresh or outdated development installation, stop the server, verify
-the settings privately, preserve existing data and files, and run the
-following command from the project root.
+**The owner has applied 001–003 to development.** The delivery correction
+leaves migration 003 and its checksum unchanged. No migration, configuration
+change or new dependency is needed to refresh the existing operation.
+
+For a new installation or a reviewed upgrade, only the owner runs the
+development command. Stop the local server and email commands, verify the
+development setting privately and preserve a matched database and file
+backup. Run from the project root. A database at 002 receives one migration.
+An up-to-date database receives zero. This command sends no email.
 
 ```powershell
 .\.venv\Scripts\python.exe migrate.py --target development
 ```
 
-For the **isolated test database** only, the corresponding command is
+For the **isolated test database** only, the corresponding optional command is
 
 ```powershell
 .\.venv\Scripts\python.exe migrate.py --target test
@@ -239,7 +258,10 @@ dropped during commit, rerun the same target command to check the ledger and
 apply only missing work. For an already committed faulty change, keep the
 application stopped, preserve a matched database and file backup, and prepare
 a reviewed forward migration. Destructive development rollback or restoration
-requires separate owner approval. Never start the old destructive server on
+requires separate owner approval. Code that knows only 002 rejects the 003
+ledger. Keep the email history and operation IDs intact. An older backup can
+omit emails already accepted externally. Reconcile with Brevo before allowing
+any further submission after restoration. Never start the old destructive server on
 retained storage. The following test rehearses rollback of a committed schema
 by dropping and rebuilding only a fresh, verified disposable test schema.
 
@@ -269,6 +291,14 @@ This example matches the repository defaults.
   "server": {
     "host": "127.0.0.1",
     "port": 8000
+  },
+  "email": {
+    "sender_name": "Database Paywall Demo",
+    "timeout_seconds": 10,
+    "max_attempts": 3,
+    "retry_delays_seconds": [2, 5],
+    "max_retry_delay_seconds": 60,
+    "event_days": 30
   }
 }
 ```
@@ -279,6 +309,13 @@ This example matches the repository defaults.
 | Uploads | Positive whole MiB up to 1024. Keep the 5 MiB default for local use because processing uses memory |
 | Diagnostics | Integer thresholds and deductions from 0 through 100. Critical must exceed warning |
 | Server | IPv4 loopback only, port 1–65535. Keep the same hostname when returning with a cookie |
+| Email sender | Printable display name, 1–80 characters, nonblank |
+| Email timeout and attempts | Whole seconds 1–30 per blocking socket operation. Total attempts 1–5 including the first |
+| Email delays | Exactly one increasing positive integer per retry. Each must fit the configured cap of 1–300 seconds. Use an empty list for one attempt |
+| Email event window | Look back 1–90 whole days on explicit refresh only |
+
+All six email settings are required. Unknown email keys and booleans in
+numeric fields fail validation. Keep API credentials and addresses out of JSON.
 
 ### 6. Start the application
 
@@ -357,7 +394,7 @@ and cookie for 90 days. Page loads, polling, automatic findings retrieval,
 reset and rejected actions never extend the deadline. Session expiry leaves
 all data and the separate unpaid file deadlines unchanged.
 
-All traffic is loopback only. The server checks the Host name and port and
+Browser and database traffic stays on loopback. The server checks the Host name and port and
 rejects foreign origins and cross-site fetches. Browser POSTs must supply the
 matching HTTP Origin and the `X-Demo-Action` header with value `explicit`.
 The page sends these requests through same-origin fetch. API responses and
@@ -470,6 +507,206 @@ Restore only a verified matching file from a trusted backup. Paid results
 remain accessible from PostgreSQL. The inspector shows lifecycle states,
 never private paths, storage keys or credential fragments.
 
+## Transactional email
+
+Only an explicit local owner command needs external access. The web server
+never submits mail, reads the email tables for guests or calls Brevo while
+polling reports. Email commands do not start the web server or file cleanup.
+Local Windows access to the project, environment and database defines the
+operator boundary. There is no separate admin login in this milestone.
+
+### Owner email acceptance
+
+**Current operation — refresh only.** The owner validated configuration and
+received the infrastructure email. Its submission was `accepted` with one
+attempt. The mailbox showed a rewritten `brevosend.com` sender. The old
+client rejected that form in simulated events. Its generic error left the
+cause of the live failure unconfirmed.
+
+Use the original operation UUID. If the original PowerShell variable is
+still set, skip the first line. Do not generate another UUID or resend.
+
+```powershell
+$operation = Read-Host "Original operation UUID"
+.\.venv\Scripts\python.exe email_tool.py status $operation
+.\.venv\Scripts\python.exe email_tool.py refresh $operation
+.\.venv\Scripts\python.exe email_tool.py status $operation
+```
+
+Look for `delivered` and one attempt in the saved result. A delivery event
+confirms handoff to the receiving mail system. Mailbox receipt is a separate
+check. Record status and attempt count without sharing private identifiers,
+addresses or message content.
+
+| Refresh result | Meaning and action |
+| --- | --- |
+| `Provider lookup failed` | The request failed. An HTTP status appears when available. Check connectivity, event-read permissions or rate limits as appropriate. |
+| `Event validation failed` | The response was malformed, incomplete or could not be linked safely. The label identifies the failed check, such as recipient, message ID or operation tag. Compare with Brevo's private logs. |
+| Still `accepted` | No event advanced the saved status. Allow for reporting delays and check the event window. |
+
+A refresh never sends mail. Failed lookups and rejected reports leave
+submission history intact. A local status check needs no API key. If events
+lag, wait before repeating only the refresh. Brevo lists
+[rate limits](https://developers.brevo.com/docs/api-limits) for event reports
+of five requests per minute on the general tier. For unresolved outcomes,
+inspect [Brevo's event logs](https://help.brevo.com/hc/en-us/articles/35699922048146-View-and-export-your-event-logs)
+privately using the operation tag (UUID without hyphens), time and recipient.
+Avoid the resend control and review discrepancies with the architect.
+
+#### First test on a new installation only
+
+The owner has confirmed the account email, verified sender, REST key and
+local settings. The account must permit transactional email and event reads.
+For a new installation, follow Brevo's [sender and API prerequisites](https://developers.brevo.com/docs/send-a-transactional-email).
+Use the configured verified sender and a mailbox the owner controls.
+Addresses must be single ASCII mailboxes with DNS domains. Display-name
+syntax, quoted local parts, address lists and control characters are rejected.
+
+1. After technical review and the development migration in step 4 above,
+   check configuration offline. This validates presence and syntax only.
+
+   ```powershell
+   .\.venv\Scripts\python.exe email_tool.py check
+   ```
+
+2. After a successful check, generate an operation ID **once**. Save the
+   printed UUID before sending. Keep this PowerShell window open.
+
+   ```powershell
+   $operation = .\.venv\Scripts\python.exe email_tool.py new-id
+   $operation
+   ```
+
+3. **Live owner action.** Run the following line only when ready to send
+   one harmless test to `ADMIN_EMAIL`. Type `SEND` at the interactive prompt.
+   Redirected input, absent confirmation or extra arguments cannot send.
+
+   ```powershell
+   .\.venv\Scripts\python.exe email_tool.py send-test $operation --confirm
+   ```
+
+4. Check the mailbox and spam folder. Use the [refresh procedure](#owner-email-acceptance)
+   with that same UUID. Preserve it even if the send was interrupted.
+
+### Submission and recovery
+
+`EmailService.submit` takes a server-controlled UUID v4, recipient and
+rendered email. One unique `email_messages.operation_id` identifies one
+logical request across restarts. A replay returns existing state. A change
+of recipient, type or sender conflicts. Content is never hashed for
+idempotency. The caller must use a new UUID for an intentionally distinct
+message, including any future fresh verification challenge.
+
+Each message has zero to five `email_delivery_attempts` linked by the
+`message_id` foreign key. Unique attempt numbers, one active attempt per
+message, a unique non-null provider ID when present, row locks and deferred
+checks protect history and chronology. Each attempt records UTC start and
+completion times, outcome, safe category, HTTP status when available and
+any planned retry delay. Acceptance and delivery timestamps are local UTC
+observations. `provider_event_at` uses the provider's separate clock.
+
+```mermaid
+flowchart TD
+    A["email_messages · unique operation UUID"] --> B[recorded]
+    B --> C["submitting · claim and commit"]
+    C --> D["email_delivery_attempts · one row per attempt"]
+    D --> E["HTTPS POST outside the transaction"]
+    E --> F[accepted]
+    E --> G[temporary_failure]
+    G -->|safe retry in original process| C
+    E --> H[permanent_failure]
+    E --> I[uncertain]
+    C -->|stale claim| I
+    I -->|matching evidence| J[Event reconciliation]
+    F -->|owner refresh| J
+    J --> K[deferred]
+    J --> L[delivery_failed]
+    J --> M[delivered]
+    J -->|request event| F
+    K -->|later refresh| J
+```
+
+- The creator commits `recorded`, then commits the attempt and
+  `submitting` state before each POST. It holds no database transaction
+  during network I/O or sleep. One transaction closes the attempt and
+  updates its parent. The [send endpoint](https://developers.brevo.com/reference/send-transac-email)
+  must return HTTP 201 and a single validated bracketed message ID for
+  `accepted`. A provider ID collision cannot link two operations.
+- Only failures before HTTP transmission and explicit HTTP 429 rejection
+  allow automatic retries. With defaults the two waits are 2 and 5 seconds.
+  Use the longest of the configured delay, `Retry-After` (seconds or HTTP date)
+  and Brevo's [reset header](https://developers.brevo.com/docs/limit-headers)
+  interpreted in seconds. An invalid or excessive wait stops retries.
+  An exhausted `temporary_failure` remains visible. Certificate validation,
+  authentication, permission and recognized input rejections stop permanently.
+- All retries use the same UUID in the JSON `headers.idempotencyKey`.
+  Brevo documents a [30-minute batch window](https://developers.brevo.com/docs/heterogenous-versions-batch-emails).
+  Single-send protection relies on local durable coordination. A duplicate
+  response never authorizes a new request. PostgreSQL cannot atomically
+  commit a provider action. Exactly-once delivery cannot be guaranteed.
+- An ambiguous timeout, disconnect after connection, server error, redirect,
+  duplicate or malformed success becomes `uncertain`. A failed final commit
+  prompts a conditional update on the original claim. If possible it keeps
+  the known provider ID. A process crash or sustained outage can leave
+  `submitting`. Local status, replay or refresh closes a claim at least five
+  minutes old as `uncertain`. This conservative cutoff never permits a resend.
+  Stopping before claim leaves `recorded`. Stopping during backoff leaves
+  `temporary_failure`. There is no automatic restart or stored payload.
+
+### Delivery evidence and privacy
+
+One refresh uses the [transactional event report](https://developers.brevo.com/reference/get-email-event-report)
+by message ID, or a URL-encoded array containing the operation tag if the ID
+is missing. The client checks the entire report before changing status.
+
+- Every row must have the exact stored recipient and the same valid bracketed
+  `messageId`. If a provider ID is already stored, every ID must match it
+  exactly. The database prevents two operations from claiming the same ID.
+- Without a stored ID, **every row** must carry the exact operation tag.
+  With a stored ID, the tag may be absent or an [empty string](https://developers.brevo.com/changelog/2020/11/11).
+  The client accepts a single tag in `tag` as text, a one-item list or its
+  compact JSON encoding. A `tags` list must contain only that tag. Conflicting
+  or extra tags invalidate the report.
+- Brevo may omit `from`, report the original sender or supply a rewritten
+  mailbox. The client allows one consistent rewrite under
+  [brevosend.com](https://help.brevo.com/hc/en-us/articles/16045394674066-Troubleshooting-Domain-authentication)
+  or [t-sender-sib.com](https://help.brevo.com/hc/en-us/articles/14925263522578-Comply-with-Gmail-Yahoo-and-Microsoft-s-requirements-for-email-senders),
+  including subdomains. Sender addresses never establish a match or replace
+  the stored sender.
+- Duplicate JSON fields, conflicting identifiers, unrelated rows and a full
+  page of 100 events invalidate the report. Recognized events require a
+  timestamp with a time zone, converted to UTC. A missing event, unknown
+  event type, expired window or failed lookup cannot prove non-delivery.
+
+| Brevo event | Effect on local message |
+| --- | --- |
+| `requests` | Evidence of acceptance |
+| `deferred`, `softBounces` | Temporary delivery issue. Leave retries to Brevo |
+| `hardBounces`, `bounces`, `blocked`, `invalid`, `error` | Record delivery failure |
+| `delivered` | Confirm delivery and preserve it against older or conflicting events |
+
+Events advance in the priority order shown. Repeated events do not change
+timestamps. A later refresh can confirm delivery after a reported failure.
+Reconciliation keeps the original attempt outcome for auditing. See
+[Brevo's report definitions](https://help.brevo.com/hc/en-us/articles/208858829-Review-your-transactional-email-reports).
+
+Both templates render plain text and escaped HTML in memory. The client sends
+only HTML, following the [single body type guidance](https://developers.brevo.com/docs/send-a-transactional-email).
+The future verification template accepts six supplied ASCII digits and an
+expiry of 1–1440 minutes. It creates no codes, challenges or accounts.
+Automated rendering uses fictional inputs. The live utility offers only
+the harmless infrastructure template.
+
+HTTPS uses the fixed host `api.brevo.com`, verified certificates, a socket
+timeout and a 1 MiB response limit. Redirects are never followed. The timeout
+is per blocking socket operation, so DNS and the whole exchange may take
+longer. The local history stores addresses, identifiers and outcome metadata.
+Protect the database and backups. No body, verification code, credential,
+attachment or raw provider error is saved in these tables. Brevo processes
+message contents and may retain logs and previews. Review the account's
+[retention and preview settings](https://help.brevo.com/hc/en-us/articles/4415743225746-Configure-a-custom-retention-period-for-your-transactional-logs-and-email-previews)
+before future use with sensitive data.
+
 ## Automated verification
 
 Run from the repository root in PowerShell with development dependencies
@@ -482,37 +719,47 @@ node --test tests/test_frontend.js
 git diff --check
 ```
 
-Before the review corrections, 109 pytest cases and 16 overlapping unittest
-cases passed. The corrected Windows run passed **128 unique pytest tests**
-with 67 offline and 61 PostgreSQL cases. All 16 overlapping unittest cases
-passed again. No integration tests were skipped.
+The Milestone 3 baseline passed 128 pytest cases (67 offline and 61
+PostgreSQL) and seven frontend tests, for 135 distinct checks. The
+Milestone 4 Windows run passed **294 pytest cases** with 200 offline and
+94 PostgreSQL cases. All 16 overlapping unittest cases passed separately.
+No integration tests were skipped. The focused command below passed 185
+of the same cases.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -v tests/test_email_service.py tests/test_http.py tests/test_migrations.py tests/test_email.py tests/test_brevo.py
+```
 
 | Coverage | Cases | Environment |
 | --- | ---: | --- |
 | Configuration and connection helper | 16 | Unittest, including two mocked connection tests |
 | Input, scoring, storage and safety guards | 51 | Offline, including mocked identities and a Windows junction |
-| Migrations, upgrade, integrity checks and rollback | 10 | Real PostgreSQL |
+| Email settings, addresses, templates and CLI safeguards | 64 | Offline |
+| Brevo transport, errors, events and request validation | 69 | Mocked HTTPS |
+| Migrations, upgrade, integrity checks and rollback | 12 | Real PostgreSQL |
+| Email history, retries, recovery, refresh and owner flow | 30 | Real PostgreSQL and mocked HTTPS |
 | Sessions, ownership, snapshots, retries and constraints | 16 | Real PostgreSQL |
 | Publication, payment failures, retention and recovery | 21 | Real PostgreSQL and disposable files |
 | Lock ordering, contention and deadline races | 5 | Real PostgreSQL connections |
-| Guest workflow, restart, requests and authorization | 9 | Loopback HTTP and real PostgreSQL |
+| Guest workflow, restart, requests, authorization and email isolation | 10 | Loopback HTTP and real PostgreSQL |
 
-The 61 database tests use random schemas inside `paywall_demo_test`. Setup
+The 94 database tests use random schemas inside `paywall_demo_test`. Setup
 and teardown verify identity on the same connection. Tests use disposable
 storage outside the project. Controlled clocks, injected failures and actual
 PostgreSQL locks cover boundary conditions without waiting for full lifetimes.
-The test CLI applied only 002 to the existing 001 public schema, then zero
-on repeat. A fresh disposable schema received both versions.
+Tests cover fresh 001–003 schemas, upgrades from 001 and 002, exact 001/002
+checksums, transactional failure after email DDL, preserved purchase rows
+and zero work on repeat. The test fixtures remove email settings from the
+test process, inject fictional values when needed and block live HTTPS.
+All provider calls are mocked. The development database and real delivery
+are outside the automated suite.
 
 Separately, seven frontend tests passed using the existing Node.js 22
 built-in test runner, a simulated DOM and mocked HTTP responses. Node is
-only needed for this standalone check. The technical architect independently
-reran all seven successfully and verified both migration checksums.
-
-The 128 pytest cases and seven standalone frontend tests account for
-**135 distinct passing automated checks**. The overlapping unittest run
-and independent rerun add no extra cases. The owner completed
-[manual browser acceptance](#owner-acceptance-record) separately.
+only needed for this standalone check. Together with pytest this gives
+**301 distinct passing automated checks**. The [browser acceptance record](#owner-acceptance-record)
+covers Milestone 3. The [email acceptance record](#owner-email-acceptance)
+tracks the remaining live refresh.
 
 ## Limitations and next milestones
 
@@ -529,8 +776,7 @@ V3 defers public deployment, operational monitoring, production backup and
 disaster recovery, administrator authentication, MFA, advanced role-based
 access, production script security and advanced privacy controls. See
 [PLANS.md](PLANS.md) for boundaries and account gates. Milestone 4 retains
-guest access and requires completed Brevo account preparation, confirmed
-readiness and separate owner authorization. Late payment
+guest access. Late payment
 confirmation after cleanup remains a Milestone 7 decision.
 
 ### Milestone 5 — Verified customer ownership
@@ -553,8 +799,8 @@ additive migration that preserves single ownership and immutable snapshots.
 
 ### Other planned work
 
-Brevo transactional email and Stripe Checkout in test mode require account
-setup and owner confirmation before Milestones 4 and 7, respectively. Product
+Stripe Checkout in test mode requires account setup and owner confirmation
+before Milestone 7. Product
 categories, script versioning, the customer dashboard and local administration
 are planned. Milestone 8 will use Brevo for purchase receipts, verified
 customer script delivery and administrator notifications with the purchased
@@ -565,7 +811,7 @@ view management. See [PLANS.md](PLANS.md) for scope.
 
 The owner manages milestone branches through GitHub Desktop, integrating
 reviewed milestones into `development/v2` and eventually `main`. The implementation
-branch is `milestone/03-postgresql`. Codex may inspect Git state only.
+branch is `milestone/04-brevo`. Codex may inspect Git state only.
 
 Follow [AGENTS.md](AGENTS.md). Inspect existing work, obtain approval for
 the milestone, make focused changes, run the regression suite, update this

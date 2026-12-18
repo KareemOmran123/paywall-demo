@@ -9,8 +9,8 @@ every milestone. See [README_V2.md](README_V2.md) for what runs today.
 | Preparation | Baseline confirmed | Repository assessment, instructions, roadmap and pytest setup |
 | 1. V1 preservation and V2 preparation | **Completed** | V1 tag `v1.0.0`, work in `4047bb1`, merged in `a16cc0d` |
 | 2. Centralized application configuration | **Completed** | Work in `e7054d0`, merged in `c7c510a` |
-| 3. PostgreSQL database architecture and integration | **Accepted** | Technical approval and owner browser acceptance recorded. Owner commit and merge pending |
-| 4. Brevo email infrastructure | Planned | Requires completed Brevo preparation, readiness confirmation and separate owner authorization |
+| 3. PostgreSQL database architecture and integration | **Completed** | Work in `6a4581e`, merged in `bb8cbd3` |
+| 4. Brevo email infrastructure | **Pending technical and owner review** | Development migration 003 applied. Owner received one test email. Refresh of the original operation pending |
 | 5. Customer registration, email verification and authentication | Planned | Transfer guest reports to verified permanent accounts using Milestone 3 ownership and Milestone 4 email delivery |
 | 6. Product management, diagnostic categories and script versioning | Planned | Depends on verified access |
 | 7. Stripe payment integration and payment lifecycle | Planned | Stripe test account setup and confirmation required |
@@ -162,13 +162,13 @@ inactivity or token loss.
 - **Deferred.** Replace the legacy paid timer and implement persistence in
   Milestone 3. The 300-second paid setting is obsolete for V2.
 
-## Milestone 3 — PostgreSQL database architecture and integration · Accepted
+## Milestone 3 — PostgreSQL database architecture and integration · Completed
 
 The owner and technical architect approved the implementation on
 `milestone/03-postgresql`. The owner applied migrations 001 and 002 to
-`paywall_demo` and completed manual browser acceptance. The owner still
-needs to commit and merge the milestone through GitHub Desktop. V2 remains
-local to Windows with loopback-only access.
+`paywall_demo` and completed manual browser acceptance. Commit `6a4581e`
+merged into `development/v2` in `bb8cbd3`. V2 remains local to Windows with
+loopback-only access.
 
 **Implemented decisions**
 
@@ -218,30 +218,55 @@ the permanent ID rule above. Milestone 7 needs a separate policy for late
 Stripe confirmations after physical cleanup. No customer tables, provider
 integrations, administration or dashboard work belongs to Milestone 3.
 
-## Milestone 4 — Brevo email infrastructure · Planned
+## Milestone 4 — Brevo email infrastructure · Pending technical and owner review
 
-**Account gate pending.** Before implementation, stop and guide the owner and
-architect through creating a Brevo account, configuring and verifying a sender,
-enabling transactional email, generating API credentials and privately setting
-`BREVO_API_KEY` and `SENDER_EMAIL` in the local `.env`. Confirm any additional
-required settings by name only. Wait for explicit owner confirmation of readiness
-and approval to begin. Never request credentials in chat or documentation.
+**Account preparation confirmed.** The owner authorized this milestone after
+creating a free Brevo account, verifying the account email and sender,
+generating a standard REST key and confirming Python can access
+`BREVO_API_KEY`, `SENDER_EMAIL` and `ADMIN_EMAIL` from the private, ignored
+`.env`. On `milestone/04-brevo` the owner applied migration 003 to development,
+validated configuration and received the infrastructure test. Submission
+showed `accepted` after one attempt. The mailbox showed a `brevosend.com`
+sender and delivery refresh failed with a generic error.
 
-- **Business objective.** Deliver real transactional email reliably to customers.
-- **Technical objective.** Provide a reusable Brevo delivery layer with delivery
-  tracking, failure handling and bounded retries.
-- **Dependencies.** Complete Milestone 3 and the Brevo setup above.
-- **Deliverables.** Implement sender configuration checks, message submission,
-  delivery status and failure records, retries and a verification email template.
-- **Tests.** Cover accepted delivery requests, tracking updates, invalid settings,
-  provider errors, timeouts, duplicate attempts and retry exhaustion. Use mocks
-  for routine tests and an approved recipient for a controlled delivery check.
-- **Security.** Keep secrets, message contents and verification codes out of logs.
-  Prevent unintended sends during automated tests.
-- **Completion criteria.** Confirm delivery from the verified sender, demonstrate
-  traceable failures and safe retries, and preserve the guest diagnostic workflow.
-- **Deferred.** Milestone 5 adds registration, six-digit code validation and sign-in.
-  Milestone 8 adds purchase communications after verified ownership and payment.
+**Approved design and implementation**
+
+- Future application modules submit one rendered email for a server-controlled
+  operation UUID. Separate modules handle configuration, templates, submission,
+  persistence, fixed-origin HTTPS and owner commands. Both test and future
+  verification templates have plain text and escaped HTML representations.
+- Additive migration 003 creates `email_messages` and `email_delivery_attempts`.
+  A unique operation key and row locks coordinate callers. Each attempt commits
+  before network I/O. A second transaction records the outcome. Only proven
+  pre-send failures or rate limits permit bounded retries in the originating
+  process. No local body, verification secret or durable send queue is required.
+- Acceptance and delivery are separate. Refresh requires the exact recipient
+  and one consistent provider message ID across all rows. A known ID must
+  match exactly. Without a stored ID, every row must carry the operation
+  tag. A conflicting tag or ambiguous report blocks the entire update.
+  Brevo sender rewrites never identify an operation or replace its saved
+  sender. The owner command distinguishes lookup and validation failures.
+  A stale claim becomes uncertain. Unresolved operations require operator review.
+  Guest diagnostics, polling, payments and cleanup remain independent.
+- The owner utility restricts a confirmed live test to `ADMIN_EMAIL`. There is
+  no email HTTP route, webhook or automatic provider polling.
+
+**Evidence and remaining gate.** Mocked events reproduced the rejection of
+a rewritten sender. The original error did not identify the failing check.
+The focused suite passed 185 cases, including upgrade and rollback, duplicate
+races, interrupted commits, lost replies, sender rewrites, conflicting events
+and guest isolation. All automated provider exchanges were simulated.
+The full Windows run passed 294 pytest cases (200 offline and 94 on
+disposable PostgreSQL schemas). The 16 overlapping unittest cases also
+passed. Seven standalone frontend tests bring the total to 301 distinct checks.
+
+Migration 003 and its checksum are unchanged. The owner will
+[refresh the original operation](README_V2.md#owner-email-acceptance) and
+check for `delivered` with one attempt. Do not send another email. Technical
+and owner approval remain pending.
+
+**Deferred.** Milestone 5 adds registration, code generation and validation,
+sign-in and ownership transfer. Milestone 8 adds purchase communications.
 
 ## Milestone 5 — Customer registration, email verification and authentication · Planned
 
