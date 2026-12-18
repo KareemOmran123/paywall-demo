@@ -1,0 +1,162 @@
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+from threading import Barrier
+import shutil
+from uuid import uuid4
+
+import psycopg
+from psycopg.types.json import Jsonb
+import pytest
+
+from database import get_connection
+from diagnostics import analyze, repair_script
+from migrate import migrate, migrations, MIGRATIONS, require_current
+from reports import Reports
+from server import CONFIG
+import sessions
+
+
+def ledger(schema):
+    with get_connection("test", schema) as conn:
+        return conn.execute("SELECT * FROM schema_migrations ORDER BY version").fetchall()
+
+
+def assert_current(schema):
+    rows = ledger(schema)
+    assert [row["version"] for row in rows] == [1, 2]
+    assert [row["name"] for row in rows] == ["core", "integrity_constraints"]
+    assert [row["checksum"] for row in rows] == [entry[1] for entry in migrations().values()]
+    with get_connection("test", schema) as conn:
+        require_current(conn)
+
+
+def test_fresh_repeat_and_checksum(empty_schema, tmp_path):
+    assert migrate("test", empty_schema) == 2
+    original = ledger(empty_schema)
+    assert migrate("test", empty_schema) == 0
+    assert_current(empty_schema)
+    assert ledger(empty_schema) == original
+    shutil.copytree(MIGRATIONS, tmp_path, dirs_exist_ok=True)
+    (tmp_path / "001_core.sql").write_text("SELECT 1")
+    with pytest.raises(RuntimeError, match="checksum"):
+        migrate("test", empty_schema, tmp_path)
+    assert ledger(empty_schema) == original
+
+
+def insert_purchase(conn, sample, code="fragmentation"):
+    """Seed a complete, internally consistent purchase using only version 001 columns."""
+    guest = sessions.owner(conn, sessions.create_guest(conn))
+    public_id = uuid4()
+    result = analyze(sample, CONFIG["diagnostics"])
+    result["diagnostic_code"] = code
+    created = sessions.now(conn)
+    parent = conn.execute("""
+        INSERT INTO reports (public_id, upload_key, guest_session_id, diagnostic_code,
+            diagnostic_version, result_schema_version, result, health_score, critical_issues,
+            warnings, created_at, unpaid_deadline, publication, published_at, paid_at)
+        VALUES (%s, gen_random_uuid(), %s, %s, 1, 1, %s, %s, %s, %s, %s,
+                %s + interval '60 seconds', 'ready', %s, %s) RETURNING id
+    """, (public_id, guest, code, Jsonb(result), result["health_score"],
+          result["critical_issues"], result["warnings"], created, created, created, created)).fetchone()["id"]
+    for kind, data in (("upload", sample), ("repair", repair_script(public_id, result))):
+        conn.execute("""
+            INSERT INTO report_files (report_id, kind, storage_key, state, expected_size,
+                                      sha256, created_at, available_at)
+            VALUES (%s, %s, gen_random_uuid(), 'available', %s, %s, %s, %s)
+        """, (parent, kind, len(data), sha256(data).digest(), created, created))
+    conn.execute("""
+        INSERT INTO payment_attempts (report_id, idempotency_key, status, amount_minor, currency,
+                                      created_at, completed_at)
+        VALUES (%s, gen_random_uuid(), 'succeeded', 5000, 'USD', %s, %s)
+    """, (parent, created, created))
+
+
+def purchase_rows(schema):
+    with get_connection("test", schema) as conn:
+        return conn.execute("""
+            SELECT to_jsonb(g) AS guest, to_jsonb(r) AS report, to_jsonb(f) AS file,
+                   to_jsonb(p) AS payment
+            FROM guest_sessions g JOIN reports r ON r.guest_session_id = g.id
+            JOIN report_files f ON f.report_id = r.id
+            JOIN payment_attempts p ON p.report_id = r.id ORDER BY f.id
+        """).fetchall()
+
+
+def test_upgrade_preserves_existing_purchase(empty_schema, tmp_path, root, sample):
+    shutil.copy(MIGRATIONS / "001_core.sql", tmp_path)
+    assert migrate("test", empty_schema, tmp_path) == 1
+    initial = ledger(empty_schema)
+    with get_connection("test", empty_schema) as conn:
+        insert_purchase(conn, sample)
+    before = purchase_rows(empty_schema)
+    assert len(before) == 2
+    with pytest.raises(RuntimeError, match="migrations required"):
+        Reports(CONFIG, target="test", schema=empty_schema, root=root)
+    assert not list(root.iterdir())
+    assert ledger(empty_schema) == initial
+    assert migrate("test", empty_schema) == 1
+    assert_current(empty_schema)
+    assert ledger(empty_schema)[:1] == initial
+    assert migrate("test", empty_schema) == 0
+    assert purchase_rows(empty_schema) == before
+
+
+def test_invalid_legacy_record_aborts_upgrade_without_data_loss(empty_schema, tmp_path, sample):
+    shutil.copy(MIGRATIONS / "001_core.sql", tmp_path)
+    assert migrate("test", empty_schema, tmp_path) == 1
+    with get_connection("test", empty_schema) as conn:
+        insert_purchase(conn, sample, code=" ")
+    original = ledger(empty_schema)
+    before = purchase_rows(empty_schema)
+    with pytest.raises(psycopg.errors.CheckViolation) as error:
+        migrate("test", empty_schema)
+    assert error.value.diag.constraint_name == "reports_diagnostic_code_nonblank"
+    assert ledger(empty_schema) == original
+    assert purchase_rows(empty_schema) == before
+
+
+@pytest.mark.parametrize("code", ["", "   ", "\t\r\n ", "\u00a0\u2003"])
+def test_blank_code_rejected(schema, sample, code):
+    with get_connection("test", schema) as conn:
+        with pytest.raises(psycopg.errors.CheckViolation) as error, conn.transaction():
+            insert_purchase(conn, sample, code)
+        assert error.value.diag.constraint_name == "reports_diagnostic_code_nonblank"
+        insert_purchase(conn, sample)
+
+
+def test_failed_batch_rolls_back_and_reapplies(empty_schema, tmp_path):
+    shutil.copytree(MIGRATIONS, tmp_path, dirs_exist_ok=True)
+    (tmp_path / "003_bad.sql").write_text("SELECT 1 / 0")
+    with pytest.raises(psycopg.errors.DivisionByZero):
+        migrate("test", empty_schema, tmp_path)
+    with get_connection("test", empty_schema) as conn:
+        assert not conn.execute("SELECT to_regclass('schema_migrations') AS ledger").fetchone()["ledger"]
+        assert not conn.execute("SELECT to_regclass('reports') AS reports").fetchone()["reports"]
+    assert migrate("test", empty_schema) == 2
+    assert_current(empty_schema)
+    original = ledger(empty_schema)
+    with pytest.raises(psycopg.errors.DivisionByZero):
+        migrate("test", empty_schema, tmp_path)
+    assert ledger(empty_schema) == original
+
+
+def test_concurrent_migration(empty_schema):
+    start = Barrier(2)
+
+    def run():
+        start.wait(timeout=10)
+        return migrate("test", empty_schema)
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(f.result() for f in [pool.submit(run), pool.submit(run)]) == [0, 2]
+    assert_current(empty_schema)
+
+
+def test_rollback_disposable_schema_and_reapply(schema):
+    from conftest import schema_ddl
+
+    with get_connection("test") as conn:
+        schema_ddl(conn, schema, drop=True)
+        schema_ddl(conn, schema)
+    assert migrate("test", schema) == 2
+    assert_current(schema)

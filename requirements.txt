@@ -7,3 +7,4 @@
 # V1 currently uses Python's standard library.
 
 python-dotenv>=1.0,<2.0
+psycopg[binary]>=3.2,<4.0

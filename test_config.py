@@ -11,8 +11,7 @@ class ConfigurationTests(unittest.TestCase):
     def setUp(self):
         self.config = {
             "reports": {
-                "unpaid_expiry_seconds": 60,
-                "paid_retention_seconds": 300
+                "unpaid_expiry_seconds": 60
             },
             "uploads": {
                 "max_size_mb": 5
@@ -90,6 +89,11 @@ class ConfigurationTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             server.validate_config(config)
 
+    def test_network_binding_rejected(self):
+        self.config["server"]["host"] = "0.0.0.0"
+        with self.assertRaises(RuntimeError):
+            server.validate_config(self.config)
+
     # Missing individual settings should be rejected.
     def test_missing_individual_setting(self):
         config = copy.deepcopy(self.config)
@@ -123,11 +127,11 @@ class ConfigurationTests(unittest.TestCase):
     def test_existing_environment_variable(self):
         with patch(
             "server.os.getenv",
-            return_value="test-secret-123"
+            return_value="example"
         ):
             result = server.get_env_variable("APP_SECRET_KEY")
 
-        self.assertEqual(result, "test-secret-123")
+        self.assertEqual(result, "example")
 
 if __name__ == "__main__":
     unittest.main()
