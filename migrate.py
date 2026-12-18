@@ -45,20 +45,25 @@ def require_current(conn):
         raise RuntimeError("Database migrations required. Run migrate.py after review.")
     for table in ("guest_sessions", "reports", "report_files", "payment_attempts",
                   "email_messages", "email_delivery_attempts", "customers",
-                  "customer_sessions", "verification_challenges"):
+                  "customer_sessions", "verification_challenges", "diagnostic_categories",
+                  "diagnostic_products", "diagnostic_script_versions"):
         if not conn.execute("SELECT to_regclass(%s) AS name", (table,)).fetchone()["name"]:
             raise RuntimeError("Incomplete database schema.")
     guards = conn.execute("""
         SELECT count(*) AS total FROM pg_trigger
         WHERE tgenabled IN ('O', 'A') AND (tgrelid, tgname) IN (
             ('reports'::regclass, 'immutable_report'),
+            ('reports'::regclass, 'verify_contract'),
+            ('reports'::regclass, 'immutable_contract'),
+            ('payment_attempts'::regclass, 'immutable_payment'),
+            ('diagnostic_script_versions'::regclass, 'immutable_script'),
             ('reports'::regclass, 'report_consistency'),
             ('report_files'::regclass, 'file_consistency'),
             ('payment_attempts'::regclass, 'payment_consistency'),
             ('email_messages'::regclass, 'email_consistency'),
             ('email_delivery_attempts'::regclass, 'attempt_consistency'))
     """).fetchone()
-    if guards["total"] != 6:
+    if guards["total"] != 10:
         raise RuntimeError("Database consistency checks are missing or disabled.")
 
 

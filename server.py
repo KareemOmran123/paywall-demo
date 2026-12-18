@@ -11,11 +11,12 @@ from uuid import UUID
 
 import psycopg
 
+import catalog
 from email_config import validate_email_settings
 from reports import Reports
 import sessions
 from sessions import RequestError
-from storage_files import check_path
+from storage_files import artifact_name, check_path
 
 CONFIG_PATH = Path(__file__).parent / "config.json"
 
@@ -240,7 +241,8 @@ class Server(BaseHTTPRequestHandler):
         return values[0] if values else None
 
     def validate_request(self, post):
-        for name in ("Content-Length", "Content-Type", "Idempotency-Key", "X-Demo-Action"):
+        for name in ("Content-Length", "Content-Type", "Idempotency-Key", "X-Demo-Action",
+                     "X-Diagnostic-Product", "X-Diagnostic-Version", "X-Demo-Customer"):
             self.header(name)
         port = self.server.server_port
         host = self.header("Host")
@@ -343,6 +345,9 @@ class Server(BaseHTTPRequestHandler):
             changes.append(("guest", "", 0))
         return self.reply({"authenticated": True}, cookies=changes)
 
+    def diagnostic_selection(self):
+        return catalog.selection(self.header("X-Diagnostic-Product"), self.header("X-Diagnostic-Version"))
+
     def route(self, post, cookies):
         app = self.server.app
         token = cookies.get("customer")
@@ -350,6 +355,8 @@ class Server(BaseHTTPRequestHandler):
             if self.path == "/":
                 page = check_path(Path(__file__).absolute().parent / "public" / "index.html")
                 return self.reply(page.read_bytes(), html=True)
+            if self.path == "/api/catalog":
+                return self.reply(app.list_catalog())
             if self.path == "/api/status":
                 return self.reply(app.history(token))
             if self.path == "/api/auth/pending":
@@ -367,7 +374,7 @@ class Server(BaseHTTPRequestHandler):
                         raise RequestError(401, "Account changed. Reload before uploading.")
                 body = self.upload_body(app.config["uploads"]["max_size_mb"] * 1024 * 1024)
                 key = uuid_value(self.header("Idempotency-Key"))
-                return self.reply(app.upload(token, key, body))
+                return self.reply(app.upload(token, key, body, self.diagnostic_selection()))
             if self.header("Content-Length") not in (None, "0"):
                 raise RequestError(400, "This action accepts no data.")
             if self.path == "/api/auth/logout":
@@ -375,7 +382,8 @@ class Server(BaseHTTPRequestHandler):
                     sessions.logout(conn, token)
                 return self.reply({"authenticated": False}, cookies=[("customer", "", 0), ("preauth", "", 0)])
             if self.path == "/api/diagnostic":
-                return self.reply(app.diagnostic(token), filename="diagnostic.sql")
+                selection = self.diagnostic_selection() or catalog.LEGACY_SELECTION
+                return self.reply(app.diagnostic(token, selection), filename=artifact_name(*selection))
             if self.path == "/api/reset":
                 with app.connect() as conn:
                     sessions.authenticated(conn, token)

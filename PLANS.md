@@ -11,8 +11,8 @@ every milestone. See [README_V2.md](README_V2.md) for what runs today.
 | 2. Centralized application configuration | **Completed** | Work in `e7054d0`, merged in `c7c510a` |
 | 3. PostgreSQL database architecture and integration | **Completed** | Work in `6a4581e`, merged in `bb8cbd3` |
 | 4. Brevo email infrastructure | **Merged and functionally accepted** | Work in `9091642`, merged in `c918834`. Owner confirmed live delivery and reconciliation. 301 automated checks passed |
-| 5. Customer registration, email verification and authentication | **Implemented, awaiting review and owner testing** | Migration 004 tested only in disposable schemas. Development migration and browser acceptance pending |
-| 6. Product management, diagnostic categories and script versioning | Planned | Depends on verified access |
+| 5. Customer registration, email verification and authentication | **Merged and functionally accepted** | Work in `1f883eb`, merged in `7114413`. 367 distinct automated checks and 11/11 owner browser tests passed |
+| 6. Product management, diagnostic categories and script versioning | **Accepted by the owner** | Owner applied migration 005 to development, confirmed all 13 tables and completed browser acceptance. 449 distinct automated checks passed |
 | 7. Stripe payment integration and payment lifecycle | Planned | Stripe test account setup and confirmation required |
 | 8. Customer dashboard, report history and fulfillment | Planned | Depends on ownership and payment history |
 | 9. Local administration and view management | Planned | Local settings, catalog management and customer or development views |
@@ -268,7 +268,7 @@ independent source review is deferred until after the V2 demonstration.
 **Deferred.** Milestone 5 adds registration, code generation and validation,
 sign-in and ownership transfer. Milestone 8 adds purchase communications.
 
-## Milestone 5 — Customer registration, email verification and authentication · Awaiting review
+## Milestone 5 — Customer registration, email verification and authentication · Merged and functionally accepted
 
 **Implementation on `milestone/05-customer-auth`.** The local server requires
 a verified customer for every diagnostic, history, report, purchase and file
@@ -299,9 +299,12 @@ The customer ID identifies the account. Only the authenticated cookie grants acc
 on Windows. The 16 overlapping unittest cases also passed. All provider
 exchanges were mocked. See [automated verification](README_V2.md#automated-verification).
 
-**Review gate.** The owner must review and apply migration 004, test the browser
-with Brevo and review the handoff with the technical architect. Milestone 6
-requires separate authorization.
+**Acceptance evidence.** The owner confirmed migration 004 and all ten tables,
+11/11 browser tests, real verification mail, sequential customer IDs, guest
+transfer, account isolation, simulated purchases and restart persistence.
+The 355 pytest cases and 12 frontend checks total 367 distinct checks. Work
+in `1f883eb` merged into `development/v2` in `7114413`. Independent comprehensive
+source review remains deferred until after the demonstration.
 
 **Approved scope**
 
@@ -348,7 +351,51 @@ requires separate authorization.
   Other customers' records remain inaccessible.
 - **Deferred.** Later milestones add catalog workflows, Stripe and the dashboard.
 
-## Milestone 6 — Product management, diagnostic categories and script versioning · Planned
+## Milestone 6 — Product management, diagnostic categories and script versioning · Accepted by the owner
+
+**Implemented on `milestone/06-diagnostic-products`.** A public catalog precedes
+verified access. A selection survives email verification. A signed-in customer
+can switch products without changing saved reports.
+
+**Owner acceptance.** The owner applied migration 005 to `paywall_demo` and
+confirmed all 13 expected PostgreSQL tables. [Manual browser testing](README_V2.md#milestone-6-manual-acceptance)
+verified scoring, repair generation and simulated purchases for both products.
+The owner also confirmed unpaid file expiration, retention of historical
+reports and persistence of authenticated access across server restarts.
+
+- PostgreSQL stores ordered categories, priced products and versioned scripts.
+  A partial unique index limits each product to one active version. Only
+  published versions under active products and categories are eligible for
+  new work. Application code verifies private
+  version-specific artifacts against SHA-256 before use. It never executes SQL
+  artifacts or uploaded diagnostics.
+- Performance offers Index Fragmentation Analysis v2. Security offers Database
+  Security Assessment v1. Both return fictional data with explicit identity
+  and version. Only the original fragmentation workflow accepts legacy untagged
+  samples. Both repairs start at USD 50.00.
+- Migration 005 links earlier reports to fragmentation v1, preserves all original
+  results and ownership data, and backfills the original name and price.
+  Report contracts and completed transactions are immutable. Simulated attempts
+  reference the report's exact USD price. Catalog changes leave previous
+  purchases, previews, eligibility windows and file cleanup untouched.
+- `catalog.py` supports creating and updating entries, adding private SQL drafts,
+  publishing and activating reviewed versions and disabling products. Milestone 9
+  will supply operator controls. A trusted operator must review SQL and its
+  output against a supported evaluator. A new format or algorithm can require
+  reviewed code and a migration. The demo has no arbitrary evaluator, admin
+  routes, multiple currencies or late-payment handling.
+- All 433 pytest cases and 16 standalone frontend tests passed, for 449
+  distinct checks. Coverage includes a third category and product using an existing
+  evaluator, concurrent deactivation, checksums, rejected contracts, mixed
+  purchases, old prices, independent cleanup and recovery, and upgrades
+  through 005. See [automated verification](README_V2.md#automated-verification).
+
+**Deferred work.** Independent source-code review is deferred until after the
+V2 demonstration. The diagnostic file status can show `Checking...` when no
+product is selected. This minor display issue can be addressed during
+Milestone 8 dashboard development. Milestone 7 remains gated separately.
+
+**Approved scope**
 
 - **Business objective.** Let customers choose a diagnostic and let the owner
   expand the offering without hardcoded categories.

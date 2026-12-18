@@ -8,12 +8,20 @@ const vm = require("node:vm");
 const html = readFileSync(join(__dirname, "..", "public", "index.html"), "utf8");
 const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 const file = {name: "sample.json"};
+const indexProduct = {name: "Index Fragmentation Analysis", description: "Index example",
+    version: 2, code: "fragmentation", price_minor: 5000, currency: "USD"};
+const securityProduct = {name: "Database Security Assessment", description: "Permissions example",
+    version: 1, code: "security", price_minor: 5000, currency: "USD"};
+const catalog = {categories: [
+    {name: "Performance", products: [indexProduct]},
+    {name: "Security", products: [securityProduct]}
+]};
 
 function reply(status, data) {
     return {status, ok: status === 200, json: async () => data};
 }
 
-async function page(customer = 1001, pending = {}) {
+async function page(customer = 1001, pending = {}, hash = "", data = catalog) {
     const elements = Object.fromEntries([...html.matchAll(/id="([^"]+)"([^>]*)>/g)].map(
         ([, id, attributes]) => [id, {
             hidden: attributes.includes("hidden"), style: {}, textContent: "",
@@ -23,20 +31,35 @@ async function page(customer = 1001, pending = {}) {
     ));
     const calls = [];
     const reports = [];
+    const location = {hash, pathname: "/"};
+    const downloads = [];
     let issued = 0;
     const context = vm.createContext({
-        document: {getElementById: id => elements[id]},
+        window: {location, history: {replaceState(_a, _b, path) { location.hash = path === "/" ? "" : path; }}},
+        document: {
+            getElementById: id => elements[id],
+            createElement: tag => ({
+                tag, children: [], setAttribute(name, value) { this[name] = value; },
+                append(...nodes) { this.children.push(...nodes); },
+                click() { downloads.push(this.download); }
+            })
+        },
+        URL: {createObjectURL: () => "blob:example"},
         customer,
-        Option: class {},
+        Option: class { constructor(text, value) { this.text = text; this.value = value; } },
         crypto: {randomUUID: () => String(++issued)},
         setTimeout() {}, // Suppress the next scheduled poll.
         async fetch(path, options) {
+            if (path === "/api/catalog") {
+                assert.equal(options.method, "GET");
+                return reply(200, data);
+            }
             if (path === "/api/status") return context.customer
                 ? reply(200, {reports, diagnostic_exists: true, customer_id: context.customer})
                 : reply(401, {error: "Sign in."});
             if (path === "/api/auth/pending") return reply(200, pending);
             assert.equal(options.headers["X-Demo-Action"], "explicit");
-            calls.push({path, body: options.body, key: options.headers["Idempotency-Key"]});
+            calls.push({path, body: options.body, key: options.headers["Idempotency-Key"], headers: options.headers});
             return context.respond(path);
         },
         respond: () => reply(200, {})
@@ -44,8 +67,9 @@ async function page(customer = 1001, pending = {}) {
     vm.runInContext(script, context);
     await new Promise(resolve => setImmediate(resolve));
     return {
-        context, calls, reports, elements,
+        context, calls, reports, elements, location, downloads,
         select() {
+            if (elements.selection.hidden) context.selectProduct(indexProduct);
             elements.outputFile.files = [file];
             return context.uploadFile();
         }
@@ -116,6 +140,7 @@ test("New Diagnostic clears pending data even when the server is offline", async
 test("sign-in preserves leading zeros, suppresses double clicks and restores history", async () => {
     const {context, calls, elements, reports} = await page(null);
     assert.equal(elements.workflow.hidden, true);
+    context.showSignIn();
     assert.equal(elements.requestButton.disabled, false);
     elements.email.value = "first@example.com";
     context.respond = path => path.endsWith("/request")
@@ -129,7 +154,8 @@ test("sign-in preserves leading zeros, suppresses double clicks and restores his
     elements.code.value = "001234";
     context.respond = () => {
         context.customer = 1001;
-        reports.push({report_id: "purchase", created_at: "2026-01-01", paid: true});
+        reports.push({report_id: "purchase", created_at: "2026-01-01", paid: true,
+            product_name: "Earlier purchase", diagnostic_version: 1, price_minor: 5000, currency: "USD"});
         return reply(200, {authenticated: true});
     };
     await Promise.all([context.verifyCode(), context.verifyCode()]);
@@ -187,3 +213,97 @@ for (const reason of ["logout", "expiry", "switch"]) {
         assert.equal(calls.filter(c => c.path === "/api/upload").length, 1);
     });
 }
+
+test("public catalog selection survives verification and sends the selected contract", async () => {
+    const {elements, context, calls, select, location, downloads} = await page(null);
+    assert.equal(elements.browse.hidden, false);
+    assert.equal(elements.signIn.hidden, true);
+    assert.equal(elements.workflow.hidden, true);
+    assert.deepEqual(Array.from(elements.catalog.children, card => card.children[0].textContent),
+        ["Performance", "Security"]);
+    const security = elements.catalog.children[1].children[1];
+    assert.equal(security.children[0].textContent, securityProduct.name);
+    security.children.at(-1).onclick();
+    assert.equal(elements.signIn.hidden, false);
+    assert.equal(location.hash, "#security-v1");
+    assert.equal(elements.productName.textContent, securityProduct.name);
+    assert.match(elements.productTerms.textContent, /Version 1 · Repair USD 50\.00/);
+    await context.downloadDiagnostic();
+    await select();
+    assert.equal(calls.length, 0);
+    elements.email.value = "first@example.com";
+    context.respond = () => reply(200, {expires_in: 600, resend_in: 60});
+    await context.requestCode();
+    elements.code.value = "001234";
+    context.respond = () => { context.customer = 1001; return reply(200, {authenticated: true}); };
+    await context.verifyCode();
+    assert.equal(elements.workflow.hidden, false);
+    assert.equal(elements.diagnosticActions.hidden, false);
+    assert.equal(elements.productName.textContent, securityProduct.name);
+    assert.equal(elements.diagnosticName.textContent, "security-v1.sql");
+    context.respond = () => ({...reply(200, {}), blob: async () => ({})});
+    await context.downloadDiagnostic();
+    assert.deepEqual(downloads, ["security-v1.sql"]);
+    context.respond = () => reply(503, {error: "Retry."});
+    await select();
+    await context.sendUpload();
+    assert.equal(calls[4].key, calls[5].key);
+    for (const call of calls.slice(3)) {
+        assert.equal(call.headers["X-Diagnostic-Product"], "security");
+        assert.equal(call.headers["X-Diagnostic-Version"], "1");
+    }
+});
+
+test("reload restores a current public selection and rejects an obsolete fragment", async () => {
+    const pending = {email: "first@example.com", expires_in: 15, resend_in: 0};
+    const restored = await page(null, pending, "#security-v1");
+    assert.equal(restored.elements.productName.textContent, securityProduct.name);
+    assert.equal(restored.elements.codeForm.hidden, false);
+    const stale = await page(1001, {}, "#security-v9");
+    assert.equal(stale.elements.diagnosticActions.hidden, true);
+    assert.match(stale.elements.catalogStatus.textContent, /unavailable/);
+    await stale.context.downloadDiagnostic();
+    assert.equal(stale.calls.length, 0);
+    assert.equal(stale.location.hash, "");
+});
+
+test("switching products clears the retry and retains independently priced history", async () => {
+    const {context, elements, reports, calls, select} = await page();
+    reports.push({report_id: "old", product_name: "Retired product", diagnostic_version: 3,
+        created_at: "2026-01-01", purchasable: true, price_minor: 1234, currency: "USD",
+        seconds_remaining: 21, expiry_duration_seconds: 60});
+    context.respond = () => reply(503, {error: "Unavailable."});
+    await select();
+    assert.equal(elements.retry.hidden, false);
+    assert.match(elements.uploadMessage.textContent, /Changing products clears this retry/);
+    await context.changeProduct();
+    assert.equal(elements.retry.hidden, true);
+    await context.sendUpload();
+    assert.equal(calls.length, 1);
+    context.selectProduct(securityProduct);
+    assert.equal(elements.signIn.hidden, true);
+    assert.equal(elements.diagnosticActions.hidden, false);
+    assert.equal(elements.history.children.length, 2);
+    assert.match(elements.history.children[1].text, /Retired product v3/);
+    context.respond = () => reply(200, {});
+    await context.selectReport("old");
+    assert.equal(elements.reportTitle.textContent, "Retired product");
+    assert.match(elements.payButton.textContent, /USD 12\.34/);
+    assert.match(elements.productTerms.textContent, /USD 50\.00/);
+    assert.equal(elements.payButton.disabled, false);
+    await select();
+    assert.equal(calls.at(-1).headers["X-Diagnostic-Product"], "security");
+    assert.equal(calls.at(-1).headers["X-Demo-Customer"], "1001");
+});
+
+test("catalog text is inert and a third product needs no frontend changes", async () => {
+    const item = {...indexProduct, code: "audit", name: "<em>Fictional audit</em>", price_minor: 1};
+    const {elements, calls} = await page(null, {}, "", {categories: [{name: "Audit", products: [item]}]});
+    const card = elements.catalog.children[0].children[1];
+    assert.equal(card.children[0].textContent, item.name);
+    card.children.at(-1).onclick();
+    assert.equal(elements.productName.textContent, item.name);
+    assert.match(elements.productTerms.textContent, /USD 0\.01/);
+    assert.equal(calls.length, 0);
+    assert.doesNotMatch(script, /innerHTML|insertAdjacentHTML|localStorage|sessionStorage|document\.cookie/);
+});

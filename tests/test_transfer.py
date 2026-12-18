@@ -67,6 +67,11 @@ def test_http_transfer_all_and_only_proven_reports(app, clock, sample, mail):
         prefix = "/api/reports/"
         assert client.request(prefix + str(paid) + "/results")["issues"]
         assert client.post(prefix + str(paid) + "/download").startswith(b"-- Database Repair")
+        key = next(r["upload_key"] for r in before if r["public_id"] == paid)
+        replay = client.post("/api/upload", body=sample, headers={"Idempotency-Key": str(key)})
+        assert replay["report_id"] == str(paid)
+        client.post("/api/upload", 409, body=sample, headers={
+            "Idempotency-Key": str(key), "X-Diagnostic-Product": "fragmentation", "X-Diagnostic-Version": "2"})
         client.request(prefix + str(private), 404)
         assert client.request(prefix + str(expired))["files"] == dict(upload="deleted", repair="deleted")
         client.post(prefix + str(expired) + "/results", 403)

@@ -3,12 +3,14 @@ from hashlib import sha256
 from http.client import HTTPConnection
 from http.cookies import SimpleCookie
 import json
+from pathlib import Path
 from threading import Thread
 from uuid import uuid4
 
 import psycopg
 import pytest
 
+import catalog
 from reports import Reports
 from server import LocalServer
 from sessions import RequestError
@@ -410,3 +412,114 @@ def test_stale_tab_upload_assertion_never_authorizes(app, sample):
         assert not client.request("/api/status")["reports"]
         client.post("/api/upload", body=sample, headers=fields)
         assert len(client.request("/api/status")["reports"]) == 1
+
+
+def product_headers(code="security", version="1"):
+    return {"X-Diagnostic-Product": code, "X-Diagnostic-Version": version}
+
+
+def test_public_catalog_and_two_authenticated_products(app, clock):
+    with serve(app) as client:
+        public = client.request("/api/catalog")
+        assert [c["name"] for c in public["categories"]] == ["Performance", "Security"]
+        for private in ("storage", "artifact", "processing", "evaluator", "customer", ".sql"):
+            assert private not in json.dumps(public)
+        client.post("/api/catalog", 404)
+        client.request("/storage/diagnostic_scripts/security-v1.sql", 404)
+        client.post("/api/diagnostic", 401, headers=product_headers())
+        client.post("/api/upload", 401, body=b"{}", headers=product_headers())
+        client.sign_in()
+        initial = session_time(app)
+        clock.advance(1)
+        assert client.request("/api/catalog") == public and session_time(app) == initial
+        reports = []
+        for code, version, score in [("security", "1", 40), ("fragmentation", "2", 70)]:
+            name = f"{code}-v{version}"
+            headers = product_headers(code, version)
+            download = client.post("/api/diagnostic", headers=headers)
+            assert download == (Path("storage/diagnostic_scripts") / (name + ".sql")).read_bytes()
+            headers["Idempotency-Key"] = str(uuid4())
+            body = (Path("samples") / (name + ".json")).read_bytes()
+            path = "/api/reports/" + client.post("/api/upload", headers=headers, body=body)["report_id"]
+            reports.append(path)
+            preview = client.request(path)
+            assert preview["diagnostic_code"] == code and preview["diagnostic_version"] == int(version)
+            assert preview["price_minor"] == 5000 and preview["currency"] == "USD"
+            assert preview["health_score"] == score
+            assert "TRUSTWORTHY" not in json.dumps(preview)
+            client.post(path + "/results", 403)
+            client.post(path + "/download", 403)
+        for index, path in enumerate(reports):
+            if index == 0:
+                with app.connect() as conn:
+                    catalog.update_product(conn, "security", "Offline", "Inactive", 1234, False)
+                client.post("/api/diagnostic", 409, headers=product_headers())
+                client.post("/api/upload", 409, body=body, headers=product_headers() | {"Idempotency-Key": str(uuid4())})
+            key = {"Idempotency-Key": str(uuid4())}
+            client.post(path + "/pay", 400, headers=key, body=b'{"amount_minor":1,"currency":"EUR"}')
+            assert client.post(path + "/pay", headers=key)["paid"]
+            result = client.request(path + "/results")
+            script = client.post(path + "/download")
+            assert path.split("/")[-1].encode() in script and result["issues"]
+            assert all(not line or line.startswith(b"-- ") for line in script.splitlines())
+            if index == 0:
+                assert b"-- REVOKE" in script and b"-- ALTER ROLE" in script and b"ALTER INDEX" not in script
+                client.post(reports[1] + "/download", 403)
+            else:
+                assert b"-- ALTER INDEX" in script and b"REVOKE" not in script
+        assert all(r["paid"] for r in client.request("/api/status")["reports"])
+
+
+def test_reject_mixed_stale_duplicate_and_unpublished_without_staging(app, sample, clock):
+    security = Path("samples/security-v1.json").read_bytes()
+    with app.connect() as conn:
+        catalog.add_draft(conn, app.storage, "security", 2, "demo.sql", b"-- demo",
+                          "fragmentation-v1", {"source": "diagnostics"})
+    with serve(app) as client:
+        client.sign_in()
+        initial = session_time(app)
+        clock.advance(5)
+        key = {"Idempotency-Key": str(uuid4())}
+        for headers, status in [
+            (product_headers("fragmentation", "1"), 409), (product_headers("absent"), 409),
+            (product_headers(version="2"), 409), (product_headers("../security"), 400),
+            (product_headers(version="01"), 400), (product_headers(version="2147483648"), 400),
+            (product_headers(version="1/../2"), 400), (product_headers(None), 400),
+            (product_headers(version=None), 400),
+        ]:
+            client.post("/api/diagnostic", status, headers=headers)
+            client.post("/api/upload", status, headers=headers | key, body=security)
+        for header in product_headers():
+            client.post("/api/diagnostic", 400, headers=product_headers(), duplicate=header)
+            client.post("/api/upload", 400, headers=product_headers() | key, duplicate=header, body=security)
+        for headers, body in [
+            (product_headers(), sample), ({}, security), (product_headers("fragmentation", "2"), security),
+            (product_headers(), security.replace(b'"diagnostic_version": 1', b'"diagnostic_version": 2')),
+            (product_headers(), security.replace(b'"checks"', b'"tables"')),
+            (product_headers(), b'{"diagnostic_code":"security","diagnostic_version":1,"tables":[]}'),
+        ]:
+            client.post("/api/upload", 400, headers=headers | key, body=body)
+        assert not client.request("/api/status")["reports"] and session_time(app) == initial
+    for folder in ("uploads", "repair_scripts"):
+        assert not list((app.storage.root / folder).iterdir())
+    with app.connect() as conn:
+        assert not conn.execute("SELECT * FROM report_files").fetchall()
+
+
+def test_missing_or_changed_script_fails_closed(app, clock):
+    path = app.storage.root / "diagnostic_scripts/security-v1.sql"
+    body = Path("samples/security-v1.json").read_bytes()
+    with serve(app) as client:
+        client.sign_in()
+        initial = session_time(app)
+        clock.advance(3)
+        for damage in ("corrupt", "missing"):
+            if damage == "corrupt":
+                path.write_bytes(b"x" * path.stat().st_size)
+            else:
+                path.unlink()
+            error = client.post("/api/diagnostic", 503, headers=product_headers())
+            assert "security-v1.sql" not in str(error)
+            client.post("/api/upload", 503, body=body, headers=product_headers() | {"Idempotency-Key": str(uuid4())})
+        assert session_time(app) == initial and not client.request("/api/status")["reports"]
+        assert client.post("/api/diagnostic", headers=product_headers("fragmentation", "2"))

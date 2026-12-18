@@ -4,7 +4,7 @@ from uuid import uuid4
 import psycopg
 import pytest
 
-from conftest import customer_token
+from conftest import customer_token, install_scripts
 from reports import Reports
 from server import CONFIG
 from sessions import RequestError
@@ -276,6 +276,7 @@ def test_stage_failure_before_commit(app, sample, token, monkeypatch):
 
 def test_live_database_clock(schema, root, sample):
     service = Reports(CONFIG, target="test", schema=schema, root=root)
+    install_scripts(service.storage)
     token = customer_token(service)
     report = service.upload(token, uuid4(), sample)["report_id"]
     with service.connect() as conn:

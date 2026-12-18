@@ -130,10 +130,15 @@ def root():
         shutil.rmtree(path)
 
 
+def install_scripts(storage):
+    for name in ("fragmentation-v1.sql", "fragmentation-v2.sql", "security-v1.sql"):
+        shutil.copyfile(Path("storage/diagnostic_scripts") / name, storage.root / "diagnostic_scripts" / name)
+
+
 @pytest.fixture
 def app(schema, root, clock):
     service = Reports(deepcopy(CONFIG), target="test", schema=schema, root=root)
-    service.storage.diagnostic().write_bytes(b"-- test diagnostic")
+    install_scripts(service.storage)
     return service
 
 
