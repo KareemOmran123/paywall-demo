@@ -15,6 +15,16 @@
     "host": "127.0.0.1",
     "port": 8000
   },
+  "auth": {
+    "code_lifetime_seconds": 600,
+    "max_attempts": 5,
+    "resend_cooldown_seconds": 60,
+    "email_requests_per_hour": 5,
+    "browser_requests_per_hour": 10,
+    "app_requests_per_hour": 60,
+    "inactivity_seconds": 86400,
+    "absolute_seconds": 604800
+  },
   "email": {
     "sender_name": "Database Paywall Demo",
     "timeout_seconds": 10,

@@ -10,8 +10,8 @@ every milestone. See [README_V2.md](README_V2.md) for what runs today.
 | 1. V1 preservation and V2 preparation | **Completed** | V1 tag `v1.0.0`, work in `4047bb1`, merged in `a16cc0d` |
 | 2. Centralized application configuration | **Completed** | Work in `e7054d0`, merged in `c7c510a` |
 | 3. PostgreSQL database architecture and integration | **Completed** | Work in `6a4581e`, merged in `bb8cbd3` |
-| 4. Brevo email infrastructure | **Pending technical and owner review** | Development migration 003 applied. Owner received one test email. Refresh of the original operation pending |
-| 5. Customer registration, email verification and authentication | Planned | Transfer guest reports to verified permanent accounts using Milestone 3 ownership and Milestone 4 email delivery |
+| 4. Brevo email infrastructure | **Merged and functionally accepted** | Work in `9091642`, merged in `c918834`. Owner confirmed live delivery and reconciliation. 301 automated checks passed |
+| 5. Customer registration, email verification and authentication | **Implemented, awaiting review and owner testing** | Migration 004 tested only in disposable schemas. Development migration and browser acceptance pending |
 | 6. Product management, diagnostic categories and script versioning | Planned | Depends on verified access |
 | 7. Stripe payment integration and payment lifecycle | Planned | Stripe test account setup and confirmation required |
 | 8. Customer dashboard, report history and fulfillment | Planned | Depends on ownership and payment history |
@@ -218,7 +218,7 @@ the permanent ID rule above. Milestone 7 needs a separate policy for late
 Stripe confirmations after physical cleanup. No customer tables, provider
 integrations, administration or dashboard work belongs to Milestone 3.
 
-## Milestone 4 — Brevo email infrastructure · Pending technical and owner review
+## Milestone 4 — Brevo email infrastructure · Merged and functionally accepted
 
 **Account preparation confirmed.** The owner authorized this milestone after
 creating a free Brevo account, verifying the account email and sender,
@@ -251,7 +251,7 @@ sender and delivery refresh failed with a generic error.
 - The owner utility restricts a confirmed live test to `ADMIN_EMAIL`. There is
   no email HTTP route, webhook or automatic provider polling.
 
-**Evidence and remaining gate.** Mocked events reproduced the rejection of
+**Evidence.** Mocked events reproduced the rejection of
 a rewritten sender. The original error did not identify the failing check.
 The focused suite passed 185 cases, including upgrade and rollback, duplicate
 races, interrupted commits, lost replies, sender rewrites, conflicting events
@@ -260,15 +260,50 @@ The full Windows run passed 294 pytest cases (200 offline and 94 on
 disposable PostgreSQL schemas). The 16 overlapping unittest cases also
 passed. Seven standalone frontend tests bring the total to 301 distinct checks.
 
-Migration 003 and its checksum are unchanged. The owner will
-[refresh the original operation](README_V2.md#owner-email-acceptance) and
-check for `delivered` with one attempt. Do not send another email. Technical
-and owner approval remain pending.
+Migration 003 and its checksum are unchanged. The owner subsequently verified
+[live delivery and reconciliation](README_V2.md#owner-email-acceptance).
+Commit `9091642` merged into `development/v2` in `c918834`. Comprehensive
+independent source review is deferred until after the V2 demonstration.
 
 **Deferred.** Milestone 5 adds registration, code generation and validation,
 sign-in and ownership transfer. Milestone 8 adds purchase communications.
 
-## Milestone 5 — Customer registration, email verification and authentication · Planned
+## Milestone 5 — Customer registration, email verification and authentication · Awaiting review
+
+**Implementation on `milestone/05-customer-auth`.** The local server requires
+a verified customer for every diagnostic, history, report, purchase and file
+operation. Simulated payment still gates paid results and repair files.
+The customer ID identifies the account. Only the authenticated cookie grants access.
+
+- Migration 004 adds customers, verification challenges and customer sessions.
+  The original guest links remain valid until a verified claim. A single-owner
+  check and revised immutable report trigger allow one transfer, record its
+  source and time and protect results, payment and cleanup decisions.
+- One workflow serves new and returning customers. Lowercase the entire
+  validated ASCII address, retaining dots and plus suffixes. Bind each code
+  to its challenge and address with HMAC-SHA-256 using `APP_SECRET_KEY`.
+  Browser and pre-authentication cookies must match persisted digests.
+- The default code expires after 600 seconds or five mistakes. A new request
+  supersedes the prior browser challenge. Enforce a 60-second per-address
+  cooldown and rolling hourly limits of 5 per address, 10 per browser and
+  60 across the application. The committed challenge reserves the request.
+  EmailService submits outside the transaction. Its durable history determines
+  eligibility, including uncertain submissions when the customer has the code.
+- Consume the challenge, create or reuse the account, recheck the original
+  guest cookie after locking reports, transfer ownership, revoke that guest
+  and issue fresh session credentials in one transaction. Server inactivity
+  expires after 24 hours by default. The absolute limit is seven days.
+  Logout revokes one session. Polling never renews access.
+
+**Test status.** All 355 pytest cases and 12 standalone frontend checks passed
+on Windows. The 16 overlapping unittest cases also passed. All provider
+exchanges were mocked. See [automated verification](README_V2.md#automated-verification).
+
+**Review gate.** The owner must review and apply migration 004, test the browser
+with Brevo and review the handoff with the technical architect. Milestone 6
+requires separate authorization.
+
+**Approved scope**
 
 - **Business objective.** Let customers verify their email and return to their
   own purchases and history, including reports created as guests.

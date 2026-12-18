@@ -1,11 +1,11 @@
-"""Local-only guest diagnostic demo. Start only against an already migrated database."""
+"""Loopback-only customer demo. Start only against an already migrated database."""
 
-from http.server import HTTPServer, BaseHTTPRequestHandler
-from http.cookies import SimpleCookie, CookieError
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 import json
 import os
 import re
+import secrets
 import threading
 from uuid import UUID
 
@@ -13,7 +13,8 @@ import psycopg
 
 from email_config import validate_email_settings
 from reports import Reports
-from sessions import LIFETIME, RequestError
+import sessions
+from sessions import RequestError
 from storage_files import check_path
 
 CONFIG_PATH = Path(__file__).parent / "config.json"
@@ -59,6 +60,7 @@ def validate_config(config):
         "uploads",
         "diagnostics",
         "server",
+        "auth",
         "email"
     ]
 
@@ -139,6 +141,21 @@ def validate_config(config):
         65535
     )
     validate_email_settings(config["email"])
+    auth = config["auth"]
+    limits = {
+        "code_lifetime_seconds": (60, 86400), "max_attempts": (1, 10),
+        "resend_cooldown_seconds": (1, 3600), "email_requests_per_hour": (1, 20),
+        "browser_requests_per_hour": (1, 100), "app_requests_per_hour": (1, 1000),
+        "inactivity_seconds": (1, 604800), "absolute_seconds": (1, 2592000),
+    }
+    if auth.keys() != limits.keys():
+        raise RuntimeError("Missing or unknown authentication settings.")
+    for setting, bounds in limits.items():
+        validate_integer(auth[setting], f"auth.{setting}", *bounds)
+    if auth["code_lifetime_seconds"] % 60:
+        raise RuntimeError("Use whole minutes for the verification email.")
+    if auth["inactivity_seconds"] > auth["absolute_seconds"]:
+        raise RuntimeError("Inactivity cannot exceed the maximum session lifetime.")
 
 # Read the application settings when the server starts.
 def load_config():
@@ -175,7 +192,7 @@ def uuid_value(value):
     raise RequestError(400, "Expected a canonical UUID v4.")
 
 
-class LocalServer(HTTPServer):
+class LocalServer(ThreadingHTTPServer):
     def __init__(self, app, port):
         self.app = app
         super().__init__(("127.0.0.1", port), Server)
@@ -194,7 +211,7 @@ class Server(BaseHTTPRequestHandler):
     def send_error(self, code, message=None, explain=None):
         self.reply({"error": "Invalid request."}, code)
 
-    def reply(self, body, status=200, *, cookie=None, filename=None, html=False):
+    def reply(self, body, status=200, *, cookies=(), filename=None, html=False):
         mime = "application/json"
         if filename:
             mime = "application/octet-stream"
@@ -210,8 +227,8 @@ class Server(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         if filename:
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
-        if cookie:
-            self.send_header("Set-Cookie", f"guest={cookie}; Max-Age={int(LIFETIME.total_seconds())}; "
+        for name, value, lifetime in cookies:
+            self.send_header("Set-Cookie", f"{name}={value}; Max-Age={lifetime}; "
                              "Path=/; HttpOnly; SameSite=Strict")
         self.end_headers()
         self.wfile.write(body)
@@ -223,6 +240,8 @@ class Server(BaseHTTPRequestHandler):
         return values[0] if values else None
 
     def validate_request(self, post):
+        for name in ("Content-Length", "Content-Type", "Idempotency-Key", "X-Demo-Action"):
+            self.header(name)
         port = self.server.server_port
         host = self.header("Host")
         allowed = {f"127.0.0.1:{port}", f"localhost:{port}"}
@@ -235,18 +254,24 @@ class Server(BaseHTTPRequestHandler):
             raise RequestError(403, "Same-origin request required.")
         if self.header("Transfer-Encoding") is not None:
             raise RequestError(400, "Unsupported transfer encoding.")
-        cookies = SimpleCookie()
-        cookies.load(self.header("Cookie") or "")
-        return cookies["guest"].value if "guest" in cookies else None
+        raw = self.header("Cookie") or ""
+        cookies = {}
+        for field in raw.split(";"):
+            name, _, value = field.strip().partition("=")
+            if name in ("guest", "customer", "browser", "preauth"):
+                if name in cookies:
+                    raise RequestError(400, "Duplicate cookie.")
+                cookies[name] = value
+        return cookies
 
-    def upload_body(self):
+    def upload_body(self, limit):
         length = self.header("Content-Length")
         if length is None:
             raise RequestError(411, "Content-Length required.")
         if not re.fullmatch(r"[0-9]{1,12}", length) or not int(length):
             raise RequestError(400, "Invalid upload length.")
         size = int(length)
-        if size > self.server.app.config["uploads"]["max_size_mb"] * 1024 * 1024:
+        if size > limit:
             raise RequestError(413, "File too large.")
         if (self.header("Content-Type") or "").split(";")[0].lower() != "application/json":
             raise RequestError(415, "Expected application/json.")
@@ -263,37 +288,97 @@ class Server(BaseHTTPRequestHandler):
 
     def handle_route(self, post):
         try:
-            token = self.validate_request(post)
-            self.route(post, token)
+            self.route(post, self.validate_request(post))
         except RequestError as error:
             self.reply({"error": str(error)}, error.status)
-        except (CookieError, TimeoutError):
+        except TimeoutError:
             self.reply({"error": "Invalid or incomplete request."}, 400)
         except (OSError, RuntimeError, psycopg.Error):
             self.reply({"error": "Service unavailable. Please retry."}, 503)
         except Exception:
             self.reply({"error": "Request failed."}, 500)
 
-    def route(self, post, token):
+    def auth_fields(self, names):
+        def unique(pairs):
+            fields = dict(pairs)
+            if len(fields) != len(pairs):
+                raise ValueError
+            return fields
+
+        try:
+            fields = json.loads(self.upload_body(2048).decode("utf-8"), object_pairs_hook=unique)
+            if isinstance(fields, dict) and fields.keys() == names:
+                return fields
+        except (ValueError, RecursionError):
+            pass
+        raise RequestError(400, "Invalid sign-in details.")
+
+    def sign_in(self, cookies):
         app = self.server.app
+        browser, binding = cookies.get("browser"), cookies.get("preauth")
+        if cookies.get("customer"):
+            with app.connect() as conn:
+                try:
+                    sessions.authenticated(conn, cookies["customer"])
+                except RequestError:
+                    pass
+                else:
+                    raise RequestError(409, "Already signed in. Refresh this page.")
+        if self.path == "/api/auth/start":
+            if self.header("Content-Length") not in (None, "0"):
+                raise RequestError(400, "This action accepts no data.")
+            if not sessions.token_hash(browser):
+                browser = secrets.token_urlsafe(32)
+            if not sessions.token_hash(binding):
+                binding = secrets.token_urlsafe(32)
+            return self.reply({}, cookies=[("browser", browser, 86400), ("preauth", binding, 86400)])
+        if self.path == "/api/auth/request":
+            fields = self.auth_fields({"email"})
+            result = app.auth.request(fields["email"], browser, binding, cookies.get("guest"))
+            return self.reply(result)
+        fields = self.auth_fields({"email", "code"})
+        login = app.auth.verify(fields["email"], fields.pop("code"), browser, binding, cookies.get("guest"))
+        changes = [("customer", login.token, app.config["auth"]["absolute_seconds"]), ("preauth", "", 0)]
+        if login.guest_revoked:
+            changes.append(("guest", "", 0))
+        return self.reply({"authenticated": True}, cookies=changes)
+
+    def route(self, post, cookies):
+        app = self.server.app
+        token = cookies.get("customer")
         if not post:
             if self.path == "/":
                 page = check_path(Path(__file__).absolute().parent / "public" / "index.html")
                 return self.reply(page.read_bytes(), html=True)
             if self.path == "/api/status":
                 return self.reply(app.history(token))
+            if self.path == "/api/auth/pending":
+                return self.reply(app.auth.pending(cookies.get("browser"), cookies.get("preauth")))
         else:
+            if self.path in ("/api/auth/start", "/api/auth/request", "/api/auth/verify"):
+                return self.sign_in(cookies)
             if self.path == "/api/upload":
-                body = self.upload_body()
+                with app.connect() as conn:
+                    session = sessions.authenticated(conn, token)
+                    # A stale tab must not upload into a newly signed-in account.
+                    # This optional assertion can only deny an authenticated action.
+                    expected = self.header("X-Demo-Customer")
+                    if expected is not None and expected != str(session["customer_id"]):
+                        raise RequestError(401, "Account changed. Reload before uploading.")
+                body = self.upload_body(app.config["uploads"]["max_size_mb"] * 1024 * 1024)
                 key = uuid_value(self.header("Idempotency-Key"))
-                return self.reply(app.upload(token, key, body), cookie=token)
+                return self.reply(app.upload(token, key, body))
             if self.header("Content-Length") not in (None, "0"):
                 raise RequestError(400, "This action accepts no data.")
-            if self.path == "/api/guest":
-                return self.reply({"message": "Guest ready."}, cookie=app.guest(token))
+            if self.path == "/api/auth/logout":
+                with app.connect() as conn:
+                    sessions.logout(conn, token)
+                return self.reply({"authenticated": False}, cookies=[("customer", "", 0), ("preauth", "", 0)])
             if self.path == "/api/diagnostic":
-                return self.reply(app.diagnostic(token), filename="diagnostic.sql", cookie=token)
+                return self.reply(app.diagnostic(token), filename="diagnostic.sql")
             if self.path == "/api/reset":
+                with app.connect() as conn:
+                    sessions.authenticated(conn, token)
                 return self.reply({"message": "Selection cleared. History retained."})
 
         match = re.fullmatch(r"/api/reports/([^/]+)(?:/(select|results|pay|download))?", self.path)
@@ -303,15 +388,14 @@ class Server(BaseHTTPRequestHandler):
             if not post and not action:
                 return self.reply(app.summary(token, report_id))
             if action == "results":
-                return self.reply(app.results(token, report_id, explicit=post), cookie=token if post else None)
+                return self.reply(app.results(token, report_id, explicit=post))
             if post and action == "select":
-                return self.reply(app.summary(token, report_id, select=True), cookie=token)
+                return self.reply(app.summary(token, report_id, select=True))
             if post and action == "pay":
-                purchased = app.pay(token, report_id, uuid_value(self.header("Idempotency-Key")))
-                return self.reply({"paid": True, "message": "Simulated payment confirmed."},
-                                  cookie=token if purchased else None)
+                app.pay(token, report_id, uuid_value(self.header("Idempotency-Key")))
+                return self.reply({"paid": True, "message": "Simulated payment confirmed."})
             if post and action == "download":
-                return self.reply(app.download(token, report_id), cookie=token, filename="repair.sql")
+                return self.reply(app.download(token, report_id), filename="repair.sql")
         raise RequestError(404, "Not found.")
 
 

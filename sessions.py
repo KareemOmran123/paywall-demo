@@ -1,4 +1,4 @@
-"""Guest ownership. No request credentials are stored on the service."""
+"""Guest transfer proof and verified customer sessions."""
 
 from datetime import timedelta
 from hashlib import sha256
@@ -40,11 +40,52 @@ def owner(conn, token, *, lock=False):
     return guest["id"]
 
 
-def renew(conn, guest_id):
-    # Recheck after any wait for another lock or filesystem work.
+def token_hash(token):
+    if not isinstance(token, str) or not re.fullmatch(r"[\w-]{43}", token, re.ASCII):
+        return None
+    return sha256(token.encode("ascii")).digest()
+
+
+def issue(conn, customer, settings, timestamp):
+    token = secrets.token_urlsafe(32)
+    deadline = timestamp + timedelta(seconds=settings["absolute_seconds"])
+    idle = timestamp + timedelta(seconds=settings["inactivity_seconds"])
+    conn.execute("""
+        INSERT INTO customer_sessions
+            (token_hash, customer_id, created_at, last_activity_at, expires_at, absolute_expires_at)
+        VALUES (%s, %s, %s, %s, %s, %s)
+    """, (token_hash(token), customer, timestamp, timestamp, min(idle, deadline), deadline))
+    return token
+
+
+def authenticated(conn, token, *, lock=False):
+    digest = token_hash(token)
+    invalid = RequestError(401, "Please verify your email to continue.")
+    if not digest:
+        raise invalid
+    query = """
+        SELECT id, customer_id, expires_at, absolute_expires_at, revoked_at
+        FROM customer_sessions WHERE token_hash = %s
+    """
+    session = conn.execute(query + (" FOR UPDATE" if lock else " FOR SHARE"), (digest,)).fetchone()
+    if not session or session["revoked_at"] or session["expires_at"] <= now(conn):
+        raise invalid
+    return session
+
+
+def renew(conn, session, settings):
     timestamp = now(conn)
+    deadline = min(timestamp + timedelta(seconds=settings["inactivity_seconds"]),
+                   session["absolute_expires_at"])
     if not conn.execute("""
-        UPDATE guest_sessions SET last_activity_at = %s, expires_at = %s
+        UPDATE customer_sessions SET last_activity_at = %s, expires_at = %s
         WHERE id = %s AND revoked_at IS NULL AND expires_at > %s
-    """, (timestamp, timestamp + LIFETIME, guest_id, timestamp)).rowcount:
-        raise RequestError(401, "Guest session expired.")
+    """, (timestamp, deadline, session["id"], timestamp)).rowcount:
+        raise RequestError(401, "Session expired. Please verify your email again.")
+
+
+def logout(conn, token):
+    conn.execute("""
+        UPDATE customer_sessions SET revoked_at = %s
+        WHERE token_hash = %s AND revoked_at IS NULL
+    """, (now(conn), token_hash(token)))

@@ -10,6 +10,7 @@ class ConfigurationTests(unittest.TestCase):
     # Start each test with a copy of our normal configuration.
     def setUp(self):
         self.config = {
+            "auth": copy.deepcopy(server.CONFIG["auth"]),
             "reports": {
                 "unpaid_expiry_seconds": 60
             },

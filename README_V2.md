@@ -5,18 +5,20 @@ simulated paywall for detailed findings and a generated SQL repair script.
 
 ## Project Overview
 
-[The original V1 demo](README.MD) is preserved at `v1.0.0`. Milestone 3 replaces
-the temporary application state with PostgreSQL. Each guest can own multiple
-reports, return after a restart and buy individual repairs. **Use fictional
-data only.** The server retains every report and its diagnostic results
-indefinitely. A lost or expired cookie permanently ends guest access.
+[The original V1 demo](README.MD) is preserved at `v1.0.0`. Milestone 5
+uses email verification for both registration and return visits. Enter an
+email address, request a six-digit code and verify it in the same browser.
+The page shows the permanent customer ID and saved reports. Download the
+diagnostic, upload a sample and optionally purchase individual repairs.
+Sign out when finished. **Use fictional diagnostic data only.** Accounts,
+reports, complete results, payment history and paid files remain indefinitely.
 
 | V2 status | Scope |
 | --- | --- |
 | Milestones 1 and 2 completed | V1 preservation, environment setup and centralized configuration |
 | Milestone 3 completed | Owner browser acceptance and technical approval recorded. Commit `6a4581e` merged in `bb8cbd3` |
-| Milestone 4 pending review | Guest access continues. The owner applied migration 003 and received one Brevo test email. Delivery refresh and technical and owner approval remain pending |
-| Milestone 5 planned | Permanent verified accounts and transfer of guest reports |
+| Milestone 4 merged and functionally accepted | Owner verified live Brevo delivery and reconciliation. 301 distinct automated checks passed. Comprehensive independent review is deferred until after the V2 demonstration |
+| Milestone 5 implemented, awaiting owner testing and review | Migration 004 tested in isolated schemas only. Development remains at 003 until the owner applies the upgrade |
 | Milestones 6–10 planned | Products, Stripe test payments, dashboard, local administration and final testing |
 
 The [V2 roadmap](PLANS.md) covers the full customer journey and approval
@@ -30,12 +32,13 @@ requirements. V2 will remain local.
 - PostgreSQL 18.7 and Psycopg 3 provide persistence. The application needs
   a migrated development database. Integration tests require their own database.
 - The existing unittest cases also run under pytest.
-- The local owner utility uses Python's standard library for outbound HTTPS
-  to Brevo. It adds no dependency, listener or guest-facing email feature.
+- The server and owner utility use standard-library HTTPS for Brevo.
+  Authentication uses Python's secrets, hmac and hashlib modules. Milestone 5
+  adds no dependency. Node.js 22 is used for standalone frontend tests.
 
 ## Project Structure
 
-This working tree includes local Milestone 4 files. The virtual environment,
+This working tree includes local Milestone 5 files. The virtual environment,
 Git metadata and generated caches are omitted.
 
 ```text
@@ -47,14 +50,16 @@ paywall-demo/
 ├── migrations/
 │   ├── 001_core.sql
 │   ├── 002_integrity_constraints.sql
-│   └── 003_email_infrastructure.sql
+│   ├── 003_email_infrastructure.sql
+│   └── 004_customer_auth.sql
+├── authentication.py     (challenges, rate limits, verification and transfer)
 ├── email_config.py       (settings and single-address validation)
 ├── email_templates.py    (in-memory plain text and HTML)
 ├── email_service.py      (submission, backoff and status refresh)
 ├── email_store.py        (operation and attempt transactions)
 ├── brevo.py              (HTTPS client and event mapping)
 ├── email_tool.py         (local owner commands)
-├── sessions.py           (guest ownership and renewal)
+├── sessions.py           (guest proof, customer sessions and revocation)
 ├── diagnostics.py        (validation, scoring and commented SQL)
 ├── reports.py            (upload, previews, purchases and paid access)
 ├── storage_files.py      (private filesystem operations)
@@ -84,6 +89,8 @@ paywall-demo/
 │   ├── test_storage.py
 │   ├── test_lifecycle.py
 │   ├── test_concurrency.py
+│   ├── test_authentication.py
+│   ├── test_transfer.py
 │   ├── test_http.py
 │   └── test_frontend.js  (standalone simulated DOM checks)
 │
@@ -148,19 +155,26 @@ if (-not (Test-Path -LiteralPath .env)) {
 
 The server, email tool and migration runner use `database.py` to load the private
 `.env` file. Enter credentials only there. Keep values out of chat, logs,
-documentation and Git. Guest diagnostics need no email credentials.
-The Stripe and application secret names remain reserved for future work.
+documentation and Git. Preserve the owner's existing file. The server requires
+a strong `APP_SECRET_KEY` before opening storage. Use a cryptographically random
+secret generated from at least 32 random bytes, encoded as printable ASCII.
+Startup checks for 43–1024 non-space printable ASCII characters and at least ten
+distinct characters. These format checks cannot measure randomness. Changing
+the key invalidates outstanding codes. Existing authenticated sessions retain
+their own expiry and revocation rules. Check Brevo settings offline using
+`python email_tool.py check`. Missing or invalid sender or API credentials
+block new code requests without returning private settings to the browser.
 
 | Variable | Purpose |
 |---|---|
 | DATABASE_URL | Development database `paywall_demo` used by `database.get_connection()` |
 | DATABASE_URL_TEST | Isolated database `paywall_demo_test` for PostgreSQL integration tests |
-| STRIPE_SECRET_KEY | Stripe payment credentials |
-| STRIPE_WEBHOOK_SECRET | Stripe webhook verification |
+| STRIPE_SECRET_KEY | Reserved for Milestone 7 |
+| STRIPE_WEBHOOK_SECRET | Reserved for Milestone 7 |
 | BREVO_API_KEY | Standard Brevo REST key for sending and looking up events |
 | SENDER_EMAIL | Verified transactional sender |
-| ADMIN_EMAIL | Only live test recipient |
-| APP_SECRET_KEY | Application security |
+| ADMIN_EMAIL | Recipient of the explicit owner infrastructure test only |
+| APP_SECRET_KEY | Server-only key for verification-code HMACs |
 
 #### Development database
 
@@ -210,8 +224,8 @@ unsafe test setting stops integration tests. There is no development fallback.
 
 ### 4. Apply the reviewed migrations explicitly
 
-A fresh database receives `001_core.sql`, `002_integrity_constraints.sql`
-and `003_email_infrastructure.sql` in one transaction. The runner checks the
+A fresh database receives `001_core.sql`, `002_integrity_constraints.sql`,
+`003_email_infrastructure.sql` and `004_customer_auth.sql` in one transaction. The runner checks the
 entire applied prefix and applies only the missing versions in order.
 Migration 002 requires a diagnostic code with a non-whitespace character.
 A report's payment cannot precede report creation. An attempt's completion
@@ -219,33 +233,36 @@ cannot precede attempt creation. Equal timestamps are valid.
 
 Migration 003 adds two email tables, indexes and deferred consistency
 checks. It leaves guest, report, file and payment data and migrations 001
-and 002 untouched. The server and email store require all three versions,
+and 002 untouched. The server and email store require all four versions,
 their tables and enabled consistency triggers. If existing rows violate a new
 constraint, the upgrade rolls back. Preserve the data and ledger and have
 the owner and architect review the conflicting records before retrying.
 
-**The owner has applied 001–003 to development.** The delivery correction
-leaves migration 003 and its checksum unchanged. No migration, configuration
-change or new dependency is needed to refresh the existing operation.
+**The owner has applied 001–003 to development.** Migration 004 is pending
+owner review and execution. It adds `customers`, `customer_sessions` and
+`verification_challenges`, plus indexes and foreign keys. It makes
+`reports.guest_session_id` nullable and adds `customer_id`, `original_guest_id`
+and `transferred_at`. Existing rows retain their guest owner. Exactly one
+current owner is required. The existing `immutable_report` trigger uses a
+revised `preserve_report` function that permits the single recorded guest
+transfer while retaining snapshot and deadline protections. No data or files
+are removed. The SQL and normalized checksums of 001–003 are unchanged.
 
 For a new installation or a reviewed upgrade, only the owner runs the
 development command. Stop the local server and email commands, verify the
 development setting privately and preserve a matched database and file
-backup. Run from the project root. A database at 002 receives one migration.
+backup. Run from the project root. A database at 003 receives one migration.
 An up-to-date database receives zero. This command sends no email.
 
 ```powershell
 .\.venv\Scripts\python.exe migrate.py --target development
 ```
 
-For the **isolated test database** only, the corresponding optional command is
+Expect `Verified development database. Applied 1 migration(s).` when upgrading
+from 003. The development command targets the public schema. For automated
+testing, run pytest. It uses only random, disposable schemas on the verified
+test connection. No manual test migration is needed.
 
-```powershell
-.\.venv\Scripts\python.exe migrate.py --target test
-```
-
-Both commands use the target's public schema. Pytest creates independent
-schemas on the verified test connection and applies migrations itself.
 `migrate.py` takes a PostgreSQL advisory transaction lock, validates contiguous
 versions, names and SHA-256 checksums of normalized SQL text, and commits the
 pending batch and ledger together. A repeat run reports zero applied migrations
@@ -258,7 +275,7 @@ dropped during commit, rerun the same target command to check the ledger and
 apply only missing work. For an already committed faulty change, keep the
 application stopped, preserve a matched database and file backup, and prepare
 a reviewed forward migration. Destructive development rollback or restoration
-requires separate owner approval. Code that knows only 002 rejects the 003
+requires separate owner approval. Code that knows only 003 rejects the 004
 ledger. Keep the email history and operation IDs intact. An older backup can
 omit emails already accepted externally. Reconcile with Brevo before allowing
 any further submission after restoration. Never start the old destructive server on
@@ -292,6 +309,16 @@ This example matches the repository defaults.
     "host": "127.0.0.1",
     "port": 8000
   },
+  "auth": {
+    "code_lifetime_seconds": 600,
+    "max_attempts": 5,
+    "resend_cooldown_seconds": 60,
+    "email_requests_per_hour": 5,
+    "browser_requests_per_hour": 10,
+    "app_requests_per_hour": 60,
+    "inactivity_seconds": 86400,
+    "absolute_seconds": 604800
+  },
   "email": {
     "sender_name": "Database Paywall Demo",
     "timeout_seconds": 10,
@@ -309,12 +336,16 @@ This example matches the repository defaults.
 | Uploads | Positive whole MiB up to 1024. Keep the 5 MiB default for local use because processing uses memory |
 | Diagnostics | Integer thresholds and deductions from 0 through 100. Critical must exceed warning |
 | Server | IPv4 loopback only, port 1–65535. Keep the same hostname when returning with a cookie |
+| Code lifetime | 600 seconds. Use whole minutes expressed in seconds, 60–86400, to match the email template |
+| Incorrect attempts and resend | 5 guesses per challenge (1–10), 60 seconds between requests to one address (1–3600) |
+| Requests in one rolling hour | 5 per address (1–20), 10 per browser (1–100), 60 application-wide (1–1000) |
+| Customer sessions | 86400 idle seconds (1–604800), 604800 maximum seconds (1–2592000). Idle must fit within the maximum |
 | Email sender | Printable display name, 1–80 characters, nonblank |
 | Email timeout and attempts | Whole seconds 1–30 per blocking socket operation. Total attempts 1–5 including the first |
 | Email delays | Exactly one increasing positive integer per retry. Each must fit the configured cap of 1–300 seconds. Use an empty list for one attempt |
 | Email event window | Look back 1–90 whole days on explicit refresh only |
 
-All six email settings are required. Unknown email keys and booleans in
+All email and auth settings are required. Unknown keys in these sections and booleans in
 numeric fields fail validation. Keep API credentials and addresses out of JSON.
 
 ### 6. Start the application
@@ -347,7 +378,38 @@ and verified the following behavior in the browser and PostgreSQL.
 | Interrupted upload | Retrying after the server interruption created exactly one new report, bringing the total to three. |
 | Invalid JSON | The page displayed a correction message and hid Retry Upload. The report count remained three. |
 
-## Repeatable browser checks
+## Milestone 5 manual acceptance checklist
+
+Run after review, backup and the owner migration above. The browser's
+**Send verification code** and **Resend code** actions contact live Brevo.
+Use only mailboxes you control. Do not copy codes or cookie contents into
+notes or screenshots. Leave existing guest cookies intact.
+
+1. Use the same browser profile and hostname used for the earlier guest
+   workflow. Confirm that diagnostics, uploads and history are unavailable
+   before sign-in. Enter the intended owner's email, request one code and
+   check the cooldown. Reload once. The pending form should return without
+   sending again. Check a wrong entry, then enter the received six digits.
+2. Confirm the customer ID. The first successful registration in a fresh
+   schema normally receives 1001. PostgreSQL sequence gaps are valid. If
+   the prior active guest cookie was present at request and verification,
+   check all earlier reports, including paid repairs and expired previews.
+   A missing or expired cookie leaves earlier guest reports unclaimed.
+3. Run the diagnostic checks below. Sign out. Verify the report selection,
+   results, pending upload, inspector and ID clear. Reload and confirm access
+   is still blocked. After the cooldown, verify the same address with different
+   letter case. Check for the same ID, purchases and history.
+4. In a private browser verify a different controlled address. Confirm a
+   distinct ID, separate history and denied access to the first customer's
+   report URL. Return using the first address after signing out. Verify that
+   its history is available without any guest cookie.
+5. In a signed-out browser exercise Change email, resend after the countdown,
+   an old code, and expiry. Check that only the latest unexpired code works.
+   Stay within the configured hourly limits. Check that polling never issues
+   a cookie. For the session boundary checks, the automated suite uses a
+   controlled clock without altering development settings.
+
+### Diagnostic checks while signed in
 
 1. Download the free diagnostic script. It lists SQL Server tables and IDs.
    The sample script does not produce fragmentation JSON. The server never
@@ -366,10 +428,10 @@ and verified the following behavior in the browser and PostgreSQL.
    deleted after cleanup. Select the first report again and verify access.
 6. Restart the server and reopen the same origin in the same browser.
    Check both reports, paid findings and download again. A fresh private
-   browser session should have no history. Confirm that polling and refreshing
+   browser session should show the sign-in form. Confirm that polling and refreshing
    the page do not issue a new cookie. Keep cookie contents private.
 7. With the page open, stop the server and choose a sample file. Expect
-   **Retry Upload** to appear even if guest initialization fails. Restart
+   **Retry Upload** to appear while offline. Restart
    the server and click Retry Upload without reloading the page. Expect one
    new report. Repeat the offline selection and choose New Diagnostic to
    discard the pending file. Retry Upload should disappear.
@@ -380,19 +442,74 @@ and verified the following behavior in the browser and PostgreSQL.
 
 ### Ownership and browser requests
 
-The page starts a guest session on an explicit diagnostic action. The
-host-only `guest` cookie contains a token generated from 32 random bytes.
-It has a 90-day Max-Age, HttpOnly, SameSite=Strict and Path=/. Local loopback
-HTTP does not require HTTPS. PostgreSQL stores only the SHA-256 digest.
-The token proves ownership. An expired, revoked or unknown token cannot
-authorize a report. Starting a fresh session grants no earlier history.
-No independent guest recovery, permanent account or customer ID exists.
+The verified email workflow uses the existing single ASCII mailbox validator.
+Lowercase both parts of the address. Preserve dots and plus suffixes. No
+provider alias rules, whitespace, internationalized addresses, quoted local
+parts or display names are supported. A unique canonical address selects one
+customer. Accounts have creation and verified timestamps. The PostgreSQL
+BIGINT identity starts at 1001, increments by one and is never recycled.
+Concurrent first verifications use the winning row. Returning customers keep
+their original ID. The server never accepts an ID as proof of identity.
 
-Successful diagnostic downloads, uploads, selections, explicit findings
-requests, repair downloads and first purchases renew both the server deadline
-and cookie for 90 days. Page loads, polling, automatic findings retrieval,
-reset and rejected actions never extend the deadline. Session expiry leaves
-all data and the separate unpaid file deadlines unchanged.
+**Challenge and limits.** An explicit start prepares two 24-hour cookies.
+The browser marker supports rate limiting across sign-outs. The pre-authentication
+cookie binds the code to this sign-in. PostgreSQL keeps their SHA-256 digests.
+A short transaction takes a dedicated advisory lock, checks the trailing hour
+and cooldown, invalidates any outstanding challenge for this browser and
+commits the new challenge before sending. The per-email cooldown applies
+across browsers. Each browser must verify its own code. Changing the form
+alone sends nothing. A new request replaces the browser's previous code.
+Limits include failed and interrupted sends. Refreshes and restarts preserve
+the counters. Removing cookies can reset the browser marker. Email and global
+limits still apply. Rejections do not disclose account existence.
+
+Generate six ASCII digits with `secrets.randbelow`, preserving leading zeros.
+Store only HMAC-SHA-256 over a domain label, challenge UUID, canonical email
+and code using `APP_SECRET_KEY`. Compare with `hmac.compare_digest`. Failed
+six-digit guesses commit before the error response. The final guess invalidates
+the challenge. Expiry is exclusive. Verification locks the challenge and
+checks time again after waiting for ownership locks. Single-use consumption,
+account creation or lookup, guest transfer and a fresh session commit together.
+A lost sign-in reply can be checked by reloading. If no session cookie reached
+the browser, request a new code after cooldown. A consumed code cannot be reused.
+
+**Submission races.** Each challenge reserves a fresh operation UUID. The
+`email_messages` row matching that UUID, recipient and verification type is
+the authoritative submission state. It can be absent if the process stopped
+before EmailService recorded it. There is no open challenge transaction
+during Brevo communication. Bounded safe retries reuse the operation, body
+and original deadline. An accepted, deferred or delivered message is eligible.
+An uncertain submission is also eligible **only with the correct code and
+bound browser**. Check the inbox before intentionally resending. A missing,
+recorded, temporarily failed, permanently failed or delivery-failed message
+cannot authorize verification. A still-submitting message returns a retry
+response without consuming a guess. The existing local status check converts
+a five-minute stale claim to uncertain. No delivery event, automatic resend
+or provider lookup is required. A late response cannot revive a superseded
+challenge. Reloading can recover the pending form with the original cookies.
+
+**Guest transfer.** The server records the active guest ID proven by the
+existing 90-day guest cookie at code request. At verification it locks the
+same guest, then that guest's reports in ID order, and rechecks expiry and
+revocation. In one transaction it revokes the guest and transfers every report
+to the verified customer. Original IDs, timestamps, results, unpaid deadlines,
+payment attempts, entitlements, file metadata and cleanup state stay intact.
+Transfer touches no files. Missing, swapped, expired or revoked proof leaves
+the guest data untouched and still permits customer registration. A matching
+email alone cannot recover guest reports. Future uploads belong directly to
+the authenticated customer. There is no new guest registration endpoint.
+
+**Customer sessions.** All cookies are host-only, Path=/, HttpOnly and
+SameSite=Strict. Successful verification clears the pre-authentication cookie
+and any revoked guest cookie. A new customer token uses 32 independent
+random bytes. Only its SHA-256 digest is stored. The cookie's Max-Age is the
+absolute lifetime. The server enforces the earlier idle deadline and never
+extends access beyond the absolute deadline. Successful diagnostic downloads,
+uploads, selections, explicit findings requests, repair downloads and first
+purchases renew inactivity. Page loads, status polls, automatic results, reset
+and failed actions do not. Logout revokes the presented session and clears
+the cookie. The page clears private state on logout, authentication loss or
+account change. No browser storage API holds credentials or codes.
 
 Browser and database traffic stays on loopback. The server checks the Host name and port and
 rejects foreign origins and cross-site fetches. Browser POSTs must supply the
@@ -402,8 +519,12 @@ downloads use no-store. No static route serves private storage.
 
 | Request | Behavior |
 | --- | --- |
-| GET /api/status | Poll guest history and diagnostic availability without renewing access |
-| POST /api/guest | Establish a fresh guest if necessary, or preserve the valid cookie unchanged |
+| POST /api/auth/start | Prepare browser and pre-authentication cookies for an explicit request |
+| POST /api/auth/request | Submit the email in JSON and return expiry and resend timing |
+| GET /api/auth/pending | Recover an outstanding form for the bound browser without sending mail |
+| POST /api/auth/verify | Submit email and six digits in JSON to establish the customer session |
+| POST /api/auth/logout | Revoke this session and clear its cookie |
+| GET /api/status | Read customer ID, owned history and diagnostic availability without renewal |
 | POST /api/diagnostic | Download the free diagnostic SQL |
 | POST /api/upload | Submit UTF-8 JSON with a positive Content-Length and application/json content type |
 | GET /api/reports/{id} | Read the free preview |
@@ -414,16 +535,17 @@ downloads use no-store. No static route serves private storage.
 | POST /api/reset | Acknowledge New Diagnostic. Selection lives in the page |
 
 Report IDs and upload and purchase `Idempotency-Key` values are canonical
-UUID v4 identifiers. The server checks the guest and specific report on every
-protected action. A missing or foreign report returns 404. Unpaid private
+UUID v4 identifiers. The server checks the authenticated customer and specific report on every
+protected action. Missing or expired authentication returns 401. On upload,
+the page includes an expected customer ID to reject stale tabs after an account
+switch. This extra check can only reject a request. A missing or foreign report returns 404. Unpaid private
 access returns 403. Duplicate Host, Origin and Content-Length headers on
 upload or purchase requests return 400 before any state change.
 
 ### Upload and purchase retries
 
 The page keeps the selected file and upload key in memory during a network
-or temporary service failure, including a failure while starting a guest
-session. Use **Retry Upload** on the same page. Refreshing the page clears
+or temporary service failure. Use **Retry Upload** on the same page. Refreshing the page clears
 the pending file. Check history first if a response was lost. Selecting a
 file again creates a fresh key. New Diagnostic clears pending data even
 when the server is offline. Terminal input errors clear the retry control
@@ -432,10 +554,10 @@ and prompt the user to correct the file or choose another.
 The current request size limit applies before retry lookup. If the limit
 falls below a previously accepted file's size, resubmission returns 413.
 The existing report stays in authorized history with its original access
-rules. Within the limit, the same guest, key and SHA-256 content digest
+rules. Within the limit, the same customer, key and SHA-256 content digest
 identify the original upload. The server reuses the existing report, snapshot,
 file records and deadline and can resume interrupted publication. It runs
-current validation and scoring only for new operations. A mismatched guest
+current validation and scoring only for new operations. A mismatched customer
 or different content cannot claim the old report.
 
 A purchase retry for the same owned report and key returns the original
@@ -461,8 +583,11 @@ indexes. The generator assumes the SQL Server dbo schema.
 | `scoring_test.json` | 50 | 2 | 1 | 3 |
 
 - `schema_migrations` stores version, name, checksum and applied time.
-- `guest_sessions` owns multiple `reports` through a mandatory foreign key.
-  Internal IDs use bigint identities. Persistent timestamps are UTC.
+- `guest_sessions` retains historical guest ownership and provenance.
+  `customers` owns new and transferred reports. `customer_sessions` tracks
+  login, activity, deadlines and revocation. `verification_challenges` records
+  attempt counts, binding, operation IDs, digests and terminal states. Its
+  time indexes support request limits. Persistent timestamps are UTC.
 - Each report keeps an immutable JSONB snapshot with healthy observations,
   findings, validated metadata, recommendations, ordered commands, scoring
   rules and versions. Relational preview columns must match the snapshot.
@@ -491,7 +616,7 @@ database stays unavailable, leave the files in place. Restart and the worker
 can finish tracked moves. Untracked remnants from a crash before commit and
 unknown legacy files require owner investigation. Never bulk-delete them.
 
-Guest actions acquire the guest lock first, then any operation lock, then the
+Customer actions lock the authenticated session, then any operation key, then the
 owned report and its files. Maintenance starts with the report lock. Payment
 checks the fresh time after locking and again after verifying both files.
 Successful payment and the paid timestamp commit together. Cleanup checks
@@ -509,19 +634,18 @@ never private paths, storage keys or credential fragments.
 
 ## Transactional email
 
-Only an explicit local owner command needs external access. The web server
-never submits mail, reads the email tables for guests or calls Brevo while
-polling reports. Email commands do not start the web server or file cleanup.
+The server uses Brevo for explicit verification requests. Report polling,
+customer history, logout, cleanup and simulated purchases never send mail.
+The owner utility operates independently of the web server and cleanup.
 Local Windows access to the project, environment and database defines the
-operator boundary. There is no separate admin login in this milestone.
+operator boundary. No administrator interface is included.
 
 ### Owner email acceptance
 
-**Current operation — refresh only.** The owner validated configuration and
-received the infrastructure email. Its submission was `accepted` with one
-attempt. The mailbox showed a rewritten `brevosend.com` sender. The old
-client rejected that form in simulated events. Its generic error left the
-cause of the live failure unconfirmed.
+The owner confirmed live delivery and delivery reconciliation for Milestone 4.
+No further infrastructure test is pending. For future investigations use the
+following read-only provider lookup and local status procedure. A refresh
+can update the saved event evidence without submitting a new message.
 
 Use the original operation UUID. If the original PowerShell variable is
 still set, skip the first line. Do not generate another UUID or resend.
@@ -595,7 +719,7 @@ rendered email. One unique `email_messages.operation_id` identifies one
 logical request across restarts. A replay returns existing state. A change
 of recipient, type or sender conflicts. Content is never hashed for
 idempotency. The caller must use a new UUID for an intentionally distinct
-message, including any future fresh verification challenge.
+message, including every fresh verification challenge.
 
 Each message has zero to five `email_delivery_attempts` linked by the
 `message_id` foreign key. Unique attempt numbers, one active attempt per
@@ -692,7 +816,7 @@ Reconciliation keeps the original attempt outcome for auditing. See
 
 Both templates render plain text and escaped HTML in memory. The client sends
 only HTML, following the [single body type guidance](https://developers.brevo.com/docs/send-a-transactional-email).
-The future verification template accepts six supplied ASCII digits and an
+The verification template accepts six supplied ASCII digits and an
 expiry of 1–1440 minutes. It creates no codes, challenges or accounts.
 Automated rendering uses fictional inputs. The live utility offers only
 the harmless infrastructure template.
@@ -705,7 +829,7 @@ Protect the database and backups. No body, verification code, credential,
 attachment or raw provider error is saved in these tables. Brevo processes
 message contents and may retain logs and previews. Review the account's
 [retention and preview settings](https://help.brevo.com/hc/en-us/articles/4415743225746-Configure-a-custom-retention-period-for-your-transactional-logs-and-email-previews)
-before future use with sensitive data.
+before using live verification mail.
 
 ## Automated verification
 
@@ -719,47 +843,50 @@ node --test tests/test_frontend.js
 git diff --check
 ```
 
-The Milestone 3 baseline passed 128 pytest cases (67 offline and 61
-PostgreSQL) and seven frontend tests, for 135 distinct checks. The
-Milestone 4 Windows run passed **294 pytest cases** with 200 offline and
-94 PostgreSQL cases. All 16 overlapping unittest cases passed separately.
-No integration tests were skipped. The focused command below passed 185
-of the same cases.
+Milestone 4 passed 294 pytest cases and seven standalone frontend checks,
+or 301 distinct checks. The Milestone 5 Windows run passed **355 pytest
+cases and 12 frontend checks**, or **367 distinct checks**. All 16
+overlapping unittest cases passed. No tests were skipped. The existing
+Windows pytest temp and cache directories were inaccessible to the runner.
+For the recorded successful full run the test process used a fresh temp
+directory and disabled the pytest cache. To reproduce that setup in a fresh
+PowerShell window, run this before the pytest command above.
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -v tests/test_email_service.py tests/test_http.py tests/test_migrations.py tests/test_email.py tests/test_brevo.py
+$env:PYTEST_ADDOPTS="-p no:cacheprovider --basetemp=$($env:TEMP.Replace('\','/'))/paywall_pytest_$([guid]::NewGuid().ToString('N'))"
 ```
 
-| Coverage | Cases | Environment |
-| --- | ---: | --- |
-| Configuration and connection helper | 16 | Unittest, including two mocked connection tests |
-| Input, scoring, storage and safety guards | 51 | Offline, including mocked identities and a Windows junction |
-| Email settings, addresses, templates and CLI safeguards | 64 | Offline |
-| Brevo transport, errors, events and request validation | 69 | Mocked HTTPS |
-| Migrations, upgrade, integrity checks and rollback | 12 | Real PostgreSQL |
-| Email history, retries, recovery, refresh and owner flow | 30 | Real PostgreSQL and mocked HTTPS |
-| Sessions, ownership, snapshots, retries and constraints | 16 | Real PostgreSQL |
-| Publication, payment failures, retention and recovery | 21 | Real PostgreSQL and disposable files |
-| Lock ordering, contention and deadline races | 5 | Real PostgreSQL connections |
-| Guest workflow, restart, requests, authorization and email isolation | 10 | Loopback HTTP and real PostgreSQL |
+The following focused runs also exercised the changes during development.
+The full run includes the additional review cases.
 
-The 94 database tests use random schemas inside `paywall_demo_test`. Setup
-and teardown verify identity on the same connection. Tests use disposable
-storage outside the project. Controlled clocks, injected failures and actual
-PostgreSQL locks cover boundary conditions without waiting for full lifetimes.
-Tests cover fresh 001–003 schemas, upgrades from 001 and 002, exact 001/002
-checksums, transactional failure after email DDL, preserved purchase rows
-and zero work on repeat. The test fixtures remove email settings from the
-test process, inject fictional values when needed and block live HTTPS.
-All provider calls are mocked. The development database and real delivery
-are outside the automated suite.
+```powershell
+.\.venv\Scripts\python.exe -m pytest -v tests/test_migrations.py tests/test_reports.py tests/test_lifecycle.py tests/test_concurrency.py -x
+.\.venv\Scripts\python.exe -m pytest -v tests/test_http.py -x
+.\.venv\Scripts\python.exe -m pytest -v tests/test_authentication.py
+.\.venv\Scripts\python.exe -m pytest -v tests/test_transfer.py tests/test_migrations.py
+```
 
-Separately, seven frontend tests passed using the existing Node.js 22
-built-in test runner, a simulated DOM and mocked HTTP responses. Node is
-only needed for this standalone check. Together with pytest this gives
-**301 distinct passing automated checks**. The [browser acceptance record](#owner-acceptance-record)
-covers Milestone 3. The [email acceptance record](#owner-email-acceptance)
-tracks the remaining live refresh.
+- Real PostgreSQL tests verify the test identity before setup and cleanup.
+  Only disposable schemas in `paywall_demo_test` and temporary private
+  storage are used. Tests cover fresh 001–004, upgrades from 001, 002 and
+  003, exact checksums through 003, failed DDL rollback, preserved paid
+  and unpaid reports, repeat migration and disabled consistency guards.
+- Auth tests cover registration races, returning IDs, canonical addresses,
+  leading zeros, keyed digests, failed guesses, replay, expiry, cooldown,
+  request limits, outages, interrupted and late submissions, concurrent
+  claims, rollback and revalidation after real lock waits. The tests replace
+  the application key, remove real mail settings and block live HTTPS.
+  EmailService records real test history with mocked provider responses.
+- Earlier guest-only report and lifecycle tests now seed verified owners.
+  HTTP tests sign in through mocked mail, check the fixed cookie lifetime
+  and inspect server renewal separately. Legacy guest fixtures still check
+  the digest, 90-day boundary, paid and expired transfers and isolation.
+  Original cleanup, payment, restart, denial and retry assertions remain.
+- Standalone Node tests run the page script in a simulated DOM. Upload
+  retries now start directly at the authenticated endpoint. Tests also
+  exercise sign-in, double clicks, expiry, pending sign-in recovery,
+  logout and account changes. Live browser rendering and real verification
+  mail remain owner checks. No development records or live email were used.
 
 ## Limitations and next milestones
 
@@ -775,27 +902,14 @@ data, especially on a machine with synced folders.
 V3 defers public deployment, operational monitoring, production backup and
 disaster recovery, administrator authentication, MFA, advanced role-based
 access, production script security and advanced privacy controls. See
-[PLANS.md](PLANS.md) for boundaries and account gates. Milestone 4 retains
-guest access. Late payment
-confirmation after cleanup remains a Milestone 7 decision.
-
-### Milestone 5 — Verified customer ownership
-
-Milestone 5 introduces permanent customer accounts with sequential PostgreSQL
-IDs starting at 1001 and increasing by one. Customers will register and verify
-their email through Brevo. After verification, the application will transfer
-reports only from the active guest session proven by the existing browser
-cookie. This includes reports whose files have been removed. The transfer
-preserves results, remaining files, payment state, cleanup state and unpaid
-file deadlines. New reports belong directly to the permanent customer.
-
-Both diagnostic downloads and uploads will require an authenticated customer
-with verified email. Guest tokens cannot authorize either operation or access
-transferred reports. Returning customers regain access through verified email
-without a password and keep their ID and history. This cannot recover a
-lost or expired guest session. Milestone 5 must explicitly migrate the
-guest-only ownership constraints and `preserve_report` trigger through an
-additive migration that preserves single ownership and immutable snapshots.
+[PLANS.md](PLANS.md) for boundaries and account gates. Production requires
+HTTPS and Secure cookies. Local HTTP cookies are shared across ports on the
+same host. Use a trusted local machine and browser profile. This threaded
+local server relies on PostgreSQL for coordination. A Brevo request occupies
+its request thread through bounded retries. Interrupted sends have no durable
+body or background resend. Challenge and session metadata currently remain
+in PostgreSQL. Review retention and production abuse controls before deployment.
+Late payment confirmation after cleanup remains a Milestone 7 decision.
 
 ### Other planned work
 
@@ -811,7 +925,7 @@ view management. See [PLANS.md](PLANS.md) for scope.
 
 The owner manages milestone branches through GitHub Desktop, integrating
 reviewed milestones into `development/v2` and eventually `main`. The implementation
-branch is `milestone/04-brevo`. Codex may inspect Git state only.
+branch is `milestone/05-customer-auth`. Codex may inspect Git state only.
 
 Follow [AGENTS.md](AGENTS.md). Inspect existing work, obtain approval for
 the milestone, make focused changes, run the regression suite, update this

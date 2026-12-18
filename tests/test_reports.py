@@ -1,3 +1,4 @@
+from datetime import timedelta
 from hashlib import sha256
 from unittest.mock import patch
 from uuid import uuid4
@@ -5,20 +6,23 @@ from uuid import uuid4
 import psycopg
 import pytest
 
+from conftest import customer_token
 from diagnostics import analyze
 from reports import Reports
-from sessions import RequestError, LIFETIME
+from sessions import RequestError
+
+LIFETIME = timedelta(days=1)
 
 
 def test_session_digest_and_revoke(app, token, clock):
     with app.connect() as conn:
-        row = conn.execute("SELECT * FROM guest_sessions").fetchone()
+        row = conn.execute("SELECT * FROM customer_sessions").fetchone()
         assert row["token_hash"] == sha256(token.encode()).digest()
         assert token not in str(row)
         assert row["expires_at"] == clock.value + LIFETIME
-        conn.execute("UPDATE guest_sessions SET revoked_at = clock_timestamp()")
+        conn.execute("UPDATE customer_sessions SET revoked_at = clock_timestamp()")
     for invalid in (token, token[:-1], "A" * 43):
-        with pytest.raises(RequestError, match="Guest"):
+        with pytest.raises(RequestError, match="verify"):
             app.history(invalid)
 
 
@@ -32,8 +36,9 @@ def test_renewal_and_exact_expiry(app, token, report, clock):
     clock.advance(0.001)
     with pytest.raises(RequestError):
         app.summary(token, report, select=True)
-    assert not app.history(None)["reports"]
-    assert not app.history(app.guest(token))["reports"]
+    with pytest.raises(RequestError):
+        app.history(None)
+    assert not app.history(customer_token(app))["reports"]
     app.maintenance.run_once(audit=True)
     with app.connect() as conn:
         assert conn.execute("SELECT paid_at FROM reports").fetchone()["paid_at"]
@@ -47,7 +52,7 @@ def test_snapshot_restart_and_isolation(app, token, report, sample, clock):
     app.config["reports"]["unpaid_expiry_seconds"] = 120
     clock.advance(1)
     second = app.upload(token, uuid4(), sample)["report_id"]
-    other = app.guest(None)
+    other = customer_token(app)
     restarted = Reports(app.config, target="test", root=app.storage.root, schema=app.schema)
     assert restarted.results(token, report, explicit=True) == expected
     assert restarted.download(token, report).startswith(b"-- Database Repair")
@@ -74,7 +79,7 @@ def test_upload_retry(app, token, sample):
     key = uuid4()
     original = app.upload(token, key, sample)
     assert app.upload(token, key, sample) == original
-    for guest, body in [(token, sample + b" "), (app.guest(None), sample)]:
+    for guest, body in [(token, sample + b" "), (customer_token(app), sample)]:
         with pytest.raises(RequestError) as conflict:
             app.upload(guest, key, body)
         assert conflict.value.status == 409
