@@ -12,10 +12,12 @@ import pytest
 from email_service import Submission
 from fake_stripe import purchase, event, confirm
 from fulfillment import Fulfillment
+from test_admin import send as admin_action
 from test_authentication import race
 from test_email_service import age_claim
 from test_http import serve, Client, product_headers
 from test_lifecycle import linked, restart
+from test_payments import post_event
 
 
 def jobs(app):
@@ -24,6 +26,61 @@ def jobs(app):
             SELECT q.*, m.status, m.attempt_count FROM purchase_fulfillment q
             LEFT JOIN email_messages m USING(operation_id) ORDER BY payment_id, audience DESC
         """).fetchall()
+
+
+def test_catalog_change_between_upload_and_checkout(app, mail, stripe_sessions, monkeypatch, clock):
+    """Follow the same historical purchase through checkout, restart and both receipts."""
+    monkeypatch.setenv("LOCAL_ADMIN_ENABLED", "1")
+    monkeypatch.setattr(Client, "mail", mail, raising=False)
+    owner = "returning@example.com"
+    with serve(app) as client:
+        product = next(p for c in client.request("/api/catalog")["categories"]
+                       for p in c["products"] if p["code"] == "security")
+        client.sign_in(owner)
+        headers = product_headers()
+        assert client.post("/api/diagnostic", headers=headers)
+        uploaded = client.post("/api/upload", headers=headers | {"Idempotency-Key": str(uuid4())},
+                               body=Path("samples/security-v1.json").read_bytes())
+        report = uploaded["report_id"]
+        path = "/api/reports/" + report
+        admin_action(Client(client.port), "update_product", code="security", name="New title",
+                     description="Withdrawn", price_minor=1299, active=False)
+        client.post("/api/diagnostic", 409, headers=headers)
+        client.post(path + "/checkout", headers={"Idempotency-Key": str(uuid4())})
+        _, params = stripe_sessions.requests[0]
+        price = params["line_items"][0]["price_data"]
+        assert price["unit_amount"] == product["price_minor"] == 5000
+        assert price["product_data"]["name"] == product["name"]
+        client.post(path + "/download", 403)
+        delivery = event(stripe_sessions.paid(report))
+        post_event(client, delivery)
+        repair = client.post(path + "/download")
+
+    monkeypatch.delenv("LOCAL_ADMIN_ENABLED")
+    clock.advance(app.config["auth"]["resend_cooldown_seconds"] + 1)
+    recovered = restart(app)
+    with serve(recovered) as client:
+        client.request("/api/admin", 404)
+        post_event(client, delivery)
+        client.sign_in(owner)
+        assert client.post(path + "/download") == repair
+
+    receipts = []
+
+    def capture(client, key, sender, recipient, message):
+        receipts.append(message)
+        return Submission("accepted", http_status=201, provider_id=f"<{key}@example.com>")
+
+    monkeypatch.setattr("brevo.BrevoClient.send", capture)
+    worker = Fulfillment(recovered)
+    assert worker.run_once() and worker.run_once()
+    assert not Fulfillment(restart(recovered)).run_once()
+    assert sorted(m.kind for m in receipts) == ["purchase_administrator", "purchase_customer"]
+    for message in receipts:
+        assert product["name"] + " (version 1)" in message.text
+        assert "USD 50.00" in message.text
+        with ZipFile(BytesIO(message.attachment[1])) as archive:
+            assert archive.read(f"repair-{report}.sql") == repair
 
 
 def test_receipts_after_duplicate_events_and_restart(app, token, report, stripe_sessions, wire, response):

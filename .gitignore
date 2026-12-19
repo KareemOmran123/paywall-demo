@@ -15,6 +15,18 @@ venv/
 # Customer uploads
 storage/uploads/*
 
+# Keep new local operator uploads private until explicitly reviewed.
+storage/diagnostic_scripts/*-v*.sql
+!storage/diagnostic_scripts/fragmentation-v1.sql
+!storage/diagnostic_scripts/fragmentation-v2.sql
+!storage/diagnostic_scripts/security-v1.sql
+!storage/diagnostic_scripts/maintenance-review-v1.sql
+
+# Local backups belong outside the repository.
+*.dump
+*.backup
+*.pgpass
+
 # Generated repair scripts
 storage/repair_scripts/*
 

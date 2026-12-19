@@ -15,8 +15,8 @@ every milestone. See [README_V2.md](README_V2.md) for what runs today.
 | 6. Product management, diagnostic categories and script versioning | **Accepted by the owner** | Owner applied migration 005 to development, confirmed all 13 tables and completed browser acceptance. 449 distinct automated checks passed |
 | 7. Stripe payment integration and payment lifecycle | **Accepted and merged** | Owner confirmed migrations through 007 and 532 distinct checks. Merged at `f99a52b` |
 | 8. Customer dashboard, report history and fulfillment | **Accepted and merged** | 545 distinct checks passed. Merged at `11e577b` |
-| 9. Local administration and view management | **Implemented, awaiting acceptance** | Local settings, catalog management and presentation controls |
-| 10. Final integration, end-to-end testing and V2 completion | Planned | Local acceptance and sign-off |
+| 9. Local administration and view management | **Accepted and merged** | 557 distinct checks passed. Merged at `5297be6` |
+| 10. Final integration, end-to-end testing and V2 completion | **Implementation complete** | Owner and technical architect release acceptance pending |
 
 Preparation does not change milestone numbering. Stop after each scope for
 owner and technical architect review. A completed dependency never grants
@@ -519,14 +519,14 @@ The owner confirmed acceptance and merge before Milestone 9.
   of all reports and results require an approved policy. Export scope also
   requires review.
 
-## Milestone 9 — Local administration and view management · Awaiting acceptance
+## Milestone 9 — Local administration and view management · Accepted and merged
 
 The local operator explicitly enables administration at startup with
 `LOCAL_ADMIN_ENABLED`. Catalog changes use the existing transactional
 operations and script storage. Validated application settings take effect
 on restart. Presentation changes affect only the page. Migrations remain
 at 008. See the [owner checklist](README_V2.md#milestone-9-owner-acceptance).
-Stop for owner and technical architect acceptance before Milestone 10.
+The owner confirmed functional acceptance before Milestone 10.
 
 - **Business objective.** Let the owner manage diagnostic offerings locally.
 - **Technical objective.** Provide a loopback-only administration interface
@@ -555,7 +555,20 @@ Stop for owner and technical architect acceptance before Milestone 10.
 - **Deferred.** Leave full administrator authentication, MFA and advanced
   role-based permissions to V3.
 
-## Milestone 10 — Final integration, end-to-end testing and V2 completion · Planned
+## Milestone 10 — Final integration, end-to-end testing and V2 completion · Implementation complete
+
+The [release runbook](README_V2.md#v2-release-runbook) covers startup,
+shutdown, sandbox forwarding, owner acceptance and troubleshooting.
+The [optional reset procedure](DEMO_RESET.md) is owner-operated and has
+not been run. No new migration or dependency is required. The new regression
+follows a catalog change through sandbox checkout, duplicate webhook delivery,
+restart, historical download and both receipts. See the
+[verification record](README_V2.md#milestone-10-verification-record).
+
+Owner and technical architect release acceptance remains pending. Independent
+source review follows the demo. Keep the local Stripe CLI signing secret
+rotation issue open and restrict operation to the trusted local machine.
+No merge, live payments, public deployment or V3 work is authorized.
 
 - **Business objective.** Demonstrate the full workflow on the owner's Windows
   machine and obtain local V2 acceptance.
