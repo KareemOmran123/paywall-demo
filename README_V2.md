@@ -2,7 +2,7 @@
 
 A local Windows demo of database diagnostics with a free summary and
 Stripe sandbox Checkout for detailed findings and a generated SQL repair script.
-**Local demonstration only.** Start with the [Milestone 9 owner checklist](#milestone-9-owner-acceptance).
+**Local demonstration only.** Start with the [V2 release runbook](#v2-release-runbook).
 
 ## Project Overview
 
@@ -38,8 +38,102 @@ database's health or security. **Use fictional data only.**
 | Milestone 6 accepted by the owner | Owner applied migration 005 to development, confirmed all 13 tables and completed [manual browser acceptance](#milestone-6-manual-acceptance). 449 distinct automated checks passed |
 | Milestone 7 accepted and merged | Owner confirmed migrations through 007 and 532 distinct checks at `f99a52b` |
 | Milestone 8 accepted and merged | Customer dashboard, purchase recovery and automatic customer and administrator emails |
-| Milestone 9 awaiting owner and architect acceptance | Local administration and customer presentation controls |
-| Milestone 10 planned | Final integration and testing |
+| Milestone 9 accepted and merged | Local administration and customer presentation controls |
+| Milestone 10 implementation complete | Owner and technical architect release acceptance pending |
+
+## V2 release runbook
+
+Use the accepted Windows installation with PostgreSQL running locally,
+migrations 001–008 already applied, the project virtual environment, a
+verified Brevo sender, authorized administrator mailbox, and Stripe CLI
+signed into the same sandbox as the app. See [environment prerequisites](#3-configure-environment-variables)
+for variable names. Keep the private environment and terminal output off
+screen. Only fictional diagnostic data belongs in this demo. Brevo sends
+real email, including a copy of purchased repairs to the administrator.
+
+**No upgrade or reset is needed.** Avoid rebuilding the database, rotating
+settings or editing seeded products just before presenting. Existing catalog
+settings can differ from the examples below. Keep the application on
+`127.0.0.1:8000`. Do not use a proxy, tunnel or shared workstation.
+
+### Start and stop
+
+1. Open two PowerShell windows at the repository root. In the server window
+   run these offline checks. Stop on failure. They do not test delivery.
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m pip check
+   .\.venv\Scripts\python.exe email_tool.py check
+   ```
+
+2. In the listener window, run the [private signing check and filtered Stripe listener](#sandbox-listener-and-private-signing-check).
+   Use `stripe login` privately if required. Run the complete pipelines,
+   including their filters. Wait for **Sandbox configuration matches** and
+   **Stripe listener ready**. Keep the window open. **The CLI signing secret
+   still requires rotation.** Treat it as potentially exposed even on a match.
+   Resolve with Stripe before broader use. Never display or paste the value.
+3. In the server window start the app. Startup verifies the database,
+   resumes unpaid cleanup, reconciles payments and processes outstanding mail.
+   For an owner-only admin walkthrough set the switch to `'1'` before startup.
+   Anyone with local access can administer the app while enabled.
+
+   ```powershell
+   $env:LOCAL_ADMIN_ENABLED = '0'
+   .\.venv\Scripts\python.exe server.py
+   ```
+
+4. Open [the application](http://127.0.0.1:8000/) in a trusted browser profile.
+   Stay on the same hostname. Select **Production-style preview** for the
+   customer walkthrough. Reloading restores the development presentation.
+   Both views use the same development database, Brevo and Stripe sandbox.
+5. To shut down, finish pending checkouts and let both receipts submit.
+   Sign out, close demo tabs, press **Ctrl+C** in the listener window and
+   then **Ctrl+C** in the server window. Wait for both prompts to return.
+   Run `$env:LOCAL_ADMIN_ENABLED = '0'` in the server window if enabled.
+   Never force a retry after an interrupted or uncertain delivery.
+
+### Owner release checklist
+
+- [ ] Browse before signing in. Select **Index Fragmentation Analysis**.
+  Verify your email privately. Download the free SQL and upload
+  `samples/fragmentation-v2.json` for v2. There is no need to execute SQL.
+  At default settings expect score 70 and locked private findings.
+- [ ] Start **Purchase Repair** within the displayed window (default 60 seconds).
+  Check the report and price. Use the [sandbox success card](#browser-checklist).
+  Verify the webhook response and confirmed payment, then open private
+  findings and download the repair. Confirm one customer receipt and one
+  administrator notification with the matching zipped SQL.
+- [ ] Upload `samples/security-v1.json` under **Database Security Assessment**
+  v1. Expect 40 with seeded rules. Let this report expire without starting
+  checkout. Its free results remain visible. The earlier purchase still works.
+- [ ] Switch to development presentation for the backend visualization
+  and inspector. Switch back and check that purchase restrictions remain.
+  Avoid showing private details to the audience.
+- [ ] Restart and verify the same mailbox from a fresh profile. Allow the
+  configured resend cooldown (default 60 seconds). Confirm both history
+  entries and the original paid download. A second authorized mailbox in
+  a separate profile must have no access to the first customer's history.
+- [ ] For local administration, follow the [operator checklist](#milestone-9-owner-acceptance)
+  using a separate fictional product. Confirm version activation, pricing
+  and disabled access. Restart with administration off and confirm
+  `/api/admin` returns 404. Leave the accepted demonstration catalog intact.
+
+### Troubleshooting and repeat demonstrations
+
+| Symptom | Owner action |
+| --- | --- |
+| Startup or catalog failure | Check local PostgreSQL, port availability, configuration, migration history and matching script files. Stop on a checksum mismatch. Never edit the migration ledger or replace a digest. |
+| No verification code or HTTP 429 | Check the recipient privately, spam folder and Brevo logs. Wait for the countdown or rate limit window. Use the original browser for the code. |
+| Upload rejected | Re-select the active product and version. Use its matching UTF-8 JSON sample and check the size limit. |
+| Pending or unavailable checkout | Check sandbox account, listener status, signing check and connectivity. Resume from history. A redirect alone cannot unlock results. Keep reserved files intact. |
+| Missing receipt or unavailable paid file | Use [delivery recovery](#purchase-delivery-and-recovery) and the matched backup. Avoid a second purchase or manual resend. |
+| Admin controls absent | Check the switch in the server window, restart and use the direct loopback URL. |
+
+For another run use **New Diagnostic**, or sign out and use another
+authorized mailbox. To archive the entire local history and start with an
+empty development copy, follow the [owner reset procedure](DEMO_RESET.md).
+It requires separate confirmation, verified backups and downtime. It leaves
+Stripe and Brevo history intact. The normal demo needs no reset.
 
 The [V2 roadmap](PLANS.md) covers the full customer journey and approval
 requirements. V2 will remain local.
@@ -60,7 +154,7 @@ requirements. V2 will remain local.
 
 ## Project Structure
 
-This working tree includes local Milestone 9 files. The virtual environment,
+This working tree includes local Milestone 10 files. The virtual environment,
 Git metadata and generated caches are omitted.
 
 ```text
@@ -106,6 +200,7 @@ paywall-demo/
 ├── .gitignore
 ├── README.MD             (V1)
 ├── README_V2.md
+├── DEMO_RESET.md         (optional owner-only archive and reset)
 ├── AGENTS.md
 ├── PLANS.md
 ├── test_config.py
@@ -147,6 +242,7 @@ paywall-demo/
     │   ├── diagnostic.sql         (original legacy file)
     │   ├── fragmentation-v1.sql   (historical)
     │   ├── fragmentation-v2.sql
+    │   ├── maintenance-review-v1.sql (operator artifact, not seeded)
     │   └── security-v1.sql
     ├── uploads/
     │   └── .gitkeep
@@ -442,8 +538,14 @@ operations, resumes authorized cleanup, starts separate file and payment
 workers and serves HTTP.
 An unavailable database or unsupported migration version stops startup.
 Startup never applies migrations and never sweeps the storage directories.
+Only published, active database entries appear in the catalog. A fresh
+installation will not list the tracked `maintenance-review-v1.sql` by
+filename alone. Preserve any matching operator-created metadata and files
+together. Use the two seeded offerings for a reproducible walkthrough.
 
 ## Milestone 9 owner acceptance
+
+Owner functional acceptance passed. These steps remain available for repeat checks.
 
 **Setup on the accepted Milestone 8 installation.** Keep migrations 001–008,
 existing dependencies and the private environment unchanged. No migration
@@ -512,7 +614,8 @@ and restart. Catalog edits apply immediately. Re-enable a prior compatible
 version or disable the product or category to withdraw it. Fragmentation
 v1 is historical only because its SQL does not emit the required JSON.
 Retain all version files with the database, including new local artifacts.
-Review changes to tracked settings and untracked scripts in GitHub Desktop.
+Review tracked settings in GitHub Desktop. New versioned operator uploads
+are ignored by default. Back them up with PostgreSQL and review them separately.
 There is no deletion, credential editor, separate admin login or live mode.
 
 Run regression checks from the repository root with the existing isolated
@@ -527,8 +630,7 @@ node --test tests/test_frontend.js
 
 **Milestone 9 verification.** All 557 distinct checks passed on Windows.
 The 529 pytest cases include the 10 focused administration tests and all
-16 unittest cases. All 28 Node checks passed. Browser acceptance remains
-with the owner and technical architect.
+16 unittest cases. All 28 Node checks passed. The owner confirmed functional acceptance.
 
 ## Milestone 8 owner acceptance
 
@@ -583,7 +685,7 @@ The card-only interface was accepted and merged with Milestone 8.
 ## Milestone 7 owner acceptance
 
 **Accepted and merged.** The following is historical guidance for the 007 upgrade.
-Use the Milestone 9 instructions above for the current release. Only the owner should perform these
+Use the V2 release runbook above for the current release. Only the owner should perform these
 steps. Use a trusted private Windows session, test data, a sandbox account
 and a verified mailbox you control. Verification requests can send real
 Brevo email. No real cards, public webhook tunnels or live Stripe mode.
@@ -1473,6 +1575,39 @@ node --test tests/test_frontend.js
 git diff --check
 ```
 
+### Milestone 10 verification record
+
+**558 distinct checks passed** on Windows. All 530 pytest cases passed
+in 399.56 seconds, including the 16 cases also passing under unittest.
+All 28 Node checks passed. There were no skips or failures. Dependency
+consistency and whitespace checks passed. No release-blocking application
+defect was identified. The release changes leave runtime code untouched.
+
+The added regression can be repeated with
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q tests/test_fulfillment.py::test_catalog_change_between_upload_and_checkout
+```
+
+It verifies passwordless access, catalog withdrawal and repricing after
+upload, original checkout terms, a repeated signed webhook across restart,
+returning customer access and one matching repair archive per recipient.
+Existing tests cover isolated customers, guest transfer, payment denial,
+file expiry and retention, provider failures, admin restrictions, publishing
+and both presentation modes. Tests used disposable storage, isolated schemas
+on the verified test database, mock providers and a simulated frontend DOM.
+
+The tracked-file inspection found no matching credential values or generated
+customer files. The environment template has blank values. Ignore rules now
+cover new versioned operator uploads and common database backups. Keep all
+backups private regardless of filename. This check covers the current tree,
+not historical exposure. The three seeded script digests matched migration 005.
+
+The optional reset was reviewed statically against the migration tables
+and was never run. No development changes, provider transactions or live
+mail were used for verification. The owner and technical architect still
+need to accept the [local walkthrough](#owner-release-checklist).
+
 ### Milestone 8 verification record
 
 All **545 distinct checks passed** on Windows, up from 532. The full
@@ -1626,14 +1761,15 @@ in PostgreSQL. Review retention and production abuse controls before deployment.
 ### Other planned work
 
 Refund and dispute access changes require separate owner policy and
-authorization. Final integration testing awaits Milestone 9 acceptance.
+authorization. Release acceptance remains pending. Independent source review
+is deferred until after the demo.
 See [PLANS.md](PLANS.md) for scope.
 
 ## Development Notes
 
 The owner manages milestone branches through GitHub Desktop, integrating
 reviewed milestones into `development/v2` and eventually `main`. The implementation
-branch is `milestone/07-stripe-payments`. Codex may inspect Git state only.
+branch is `milestone/10-final-integration`. Codex may inspect Git state only.
 
 Follow [AGENTS.md](AGENTS.md). Inspect existing work, obtain approval for
 the milestone, make focused changes, run the regression suite, update this
