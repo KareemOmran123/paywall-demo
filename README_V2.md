@@ -2,7 +2,7 @@
 
 A local Windows demo of database diagnostics with a free summary and
 Stripe sandbox Checkout for detailed findings and a generated SQL repair script.
-**Local demonstration only.** Start with the [Milestone 7 owner checklist](#milestone-7-owner-acceptance).
+**Local demonstration only.** Start with the [Milestone 8 owner checklist](#milestone-8-owner-acceptance).
 
 ## Project Overview
 
@@ -20,8 +20,8 @@ database's health or security. **Use fictional data only.**
 4. Upload the JSON. View the free score and issue counts. Start a sandbox
    purchase before time runs out. Server confirmation unlocks the findings
    and commented repair for just that report.
-5. Choose **Change product** to browse again. Select any earlier report from
-   **Report History**. Sign out when finished. Accounts, complete results,
+5. Choose **Change product** to browse again. Choose a card in **Report History**
+   to highlight it and scroll to the report. Sign out when finished. Accounts, complete results,
    payment history and paid files remain indefinitely.
 
 | Category | Product | Download and matching sample | Repair |
@@ -36,8 +36,9 @@ database's health or security. **Use fictional data only.**
 | Milestone 4 merged and functionally accepted | Owner verified live Brevo delivery and reconciliation. 301 distinct automated checks passed. Comprehensive independent review is deferred until after the V2 demonstration |
 | Milestone 5 merged and functionally accepted | Migration 004, all ten tables, 367 distinct automated checks and 11/11 owner browser tests confirmed. Merged in `7114413` |
 | Milestone 6 accepted by the owner | Owner applied migration 005 to development, confirmed all 13 tables and completed [manual browser acceptance](#milestone-6-manual-acceptance). 449 distinct automated checks passed |
-| Milestone 7 compatibility fix, acceptance pending | Owner applied 006. Apply 007, [recover the rejected Checkout](#recover-the-rejected-checkout) and repeat manual acceptance |
-| Milestones 8–10 planned | Dashboard, email fulfillment, local administration and final testing |
+| Milestone 7 accepted and merged | Owner confirmed migrations through 007 and 532 distinct checks at `f99a52b` |
+| Milestone 8 manual functional acceptance passed | Customer dashboard, purchase recovery and automatic customer and administrator emails |
+| Milestones 9–10 planned | Local administration, view management and final testing |
 
 The [V2 roadmap](PLANS.md) covers the full customer journey and approval
 requirements. V2 will remain local.
@@ -58,7 +59,7 @@ requirements. V2 will remain local.
 
 ## Project Structure
 
-This working tree includes local Milestone 7 files. The virtual environment,
+This working tree includes local Milestone 8 files. The virtual environment,
 Git metadata and generated caches are omitted.
 
 ```text
@@ -74,7 +75,9 @@ paywall-demo/
 │   ├── 004_customer_auth.sql
 │   ├── 005_diagnostic_catalog.sql
 │   ├── 006_stripe_checkout.sql
-│   └── 007_checkout_rejections.sql
+│   ├── 007_checkout_rejections.sql
+│   └── 008_purchase_fulfillment.sql
+├── fulfillment.py        (purchase receipts, SQL archives and delivery worker)
 ├── recover_checkout.py   (owner-only recording of a verified pre-007 rejection)
 ├── payments.py           (reservations, event ledger and reconciliation)
 ├── stripe_provider.py    (sandbox SDK, request terms and signature checks)
@@ -211,7 +214,7 @@ block new code requests without returning private settings to the browser.
 | STRIPE_WEBHOOK_SECRET | Required local Stripe CLI signing secret |
 | BREVO_API_KEY | Standard Brevo REST key for sending and looking up events |
 | SENDER_EMAIL | Verified transactional sender |
-| ADMIN_EMAIL | Recipient of the explicit owner infrastructure test only |
+| ADMIN_EMAIL | Required single recipient for administrator purchase notifications and owner infrastructure tests |
 | APP_SECRET_KEY | Server-only key for verification-code HMACs |
 
 #### Development database
@@ -264,8 +267,8 @@ unsafe test setting stops integration tests. There is no development fallback.
 
 A fresh database receives `001_core.sql`, `002_integrity_constraints.sql`,
 `003_email_infrastructure.sql`, `004_customer_auth.sql`,
-`005_diagnostic_catalog.sql`, `006_stripe_checkout.sql` and
-`007_checkout_rejections.sql` in one transaction. The runner checks the
+`005_diagnostic_catalog.sql`, `006_stripe_checkout.sql`,
+`007_checkout_rejections.sql` and `008_purchase_fulfillment.sql` in one transaction. The runner checks the
 entire applied prefix and applies only the missing versions in order.
 Migration 002 requires a diagnostic code with a non-whitespace character.
 A report's payment cannot precede report creation. An attempt's completion
@@ -273,7 +276,7 @@ cannot precede attempt creation. Equal timestamps are valid.
 
 Migration 003 adds two email tables, indexes and deferred consistency
 checks. It leaves guest, report, file and payment data and migrations 001
-and 002 untouched. The server and email store require all seven versions,
+and 002 untouched. The server and email store require all eight versions,
 their tables and enabled consistency triggers. If existing rows violate a new
 constraint, the upgrade rolls back. Preserve the data and ledger and have
 the owner and architect review the conflicting records before retrying.
@@ -312,11 +315,16 @@ rejection request ID. It permits a pending attempt to fail with
 evidence. Existing attempts retain a null counter. No data is rewritten
 and the table count remains 14. The 006 migration stays unchanged.
 
+**Migration 008** creates `purchase_fulfillment` (15 tables including the ledger)
+and extends the email message type check for both purchase audiences. It
+leaves 001–007 intact and creates no jobs for previously successful payments.
+Keep the queue, payment history and email ledger together during recovery.
+
 For a new installation or a reviewed upgrade, only the owner runs the
 development command. Stop the local server and email commands, verify the
 development setting privately and preserve a matched database and file
 backup. Keep the reviewed versioned SQL files in place. Run from the project
-root. A database at 006 receives one migration.
+root. A database at 007 receives one migration.
 An up-to-date database receives zero. This command sends no email.
 
 ```powershell
@@ -324,7 +332,7 @@ An up-to-date database receives zero. This command sends no email.
 ```
 
 Expect `Verified development database. Applied 1 migration(s).` when upgrading
-from 006. The development command targets the public schema. For automated
+from 007. The development command targets the public schema. For automated
 testing, run pytest. It uses only random, disposable schemas on the verified
 test connection. No manual test migration is needed.
 
@@ -340,7 +348,7 @@ dropped during commit, rerun the same target command to check the ledger and
 apply only missing work. For an already committed faulty change, keep the
 application stopped, preserve a matched database and file backup, and prepare
 a reviewed forward migration. Destructive development rollback or restoration
-requires separate owner approval. Code that knows only 006 rejects the 007
+requires separate owner approval. Code that knows only 007 rejects the 008
 ledger. Preserve Stripe references, idempotency keys and reservations. A local
 rollback cannot undo provider activity. Reconcile open or paid Sessions with
 the sandbox before resuming purchases or cleanup from a restored backup.
@@ -430,9 +438,60 @@ workers and serves HTTP.
 An unavailable database or unsupported migration version stops startup.
 Startup never applies migrations and never sweeps the storage directories.
 
+## Milestone 8 owner acceptance
+
+**Manual functional acceptance passed.** The owner verified real Brevo delivery
+for both recipients, background fulfillment, attachment contents, restart
+persistence, duplicate prevention and customer recovery. The follow-up removed
+the redundant dropdown. Report cards are the sole selection control for all
+history lengths. The steps below remain available for repeat testing.
+
+**Owner actions only.** Stop the server and email tools. Back up the development
+database and matching private storage together. Confirm the existing private
+`ADMIN_EMAIL` is a mailbox authorized to receive customer addresses and SQL.
+Check the Brevo sender and sandbox settings privately. No new dependency is
+required. Run these commands from the repository root in PowerShell.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe email_tool.py check
+.\.venv\Scripts\python.exe migrate.py --target development
+.\.venv\Scripts\python.exe server.py
+```
+
+Expect one migration from 007. Stop on any error and follow
+[migration recovery](#4-apply-the-reviewed-migrations-explicitly). The offline email
+check validates syntax only. Starting the server resumes eligible queued mail
+and pending Stripe reconciliation. Use the [filtered sandbox listener](#sandbox-listener-and-private-signing-check)
+in a second window. Keep the listener output private.
+
+1. Visit `http://127.0.0.1:8000/`. Choose **Sign in for report history**.
+   Verify a mailbox you control. Check customer ID, verified address, empty or
+   existing history and any historical simulated or Stripe purchases. Expect
+   no historical receipts. Use fictional samples and two distinct controlled
+   mailboxes for customer and administrator.
+2. Upload both products. Compare date, version, score, price and state.
+   Let an additional unpaid report expire. Confirm its preview remains
+   locked and no repair download or purchase is available. Check cancelled
+   and declined attempts send no mail. Resume one open Checkout from history.
+3. Complete a sandbox card purchase for each product. Close the customer
+   tab after payment without relying on the return page. Keep the local
+   server and listener running. Check both inboxes and spam for one message
+   per purchase per role. Compare customer ID, report reference, product,
+   amount, currency and UTC date. Check recovery instructions and the
+   administrator copy's customer email. Extract each ZIP and compare the
+   SQL bytes with the corresponding dashboard download. Never run the SQL.
+4. Refresh and restart. Verify no duplicates. Sign in with the same email
+   in a private window using a new six-digit code. Recover both purchases,
+   view findings and download repairs. Verify a second account cannot see
+   or retrieve those reports. Sign out and check account details disappear.
+
+Final review of the card-only interface remains pending. Stop before Milestone 9.
+
 ## Milestone 7 owner acceptance
 
-**Pending owner and architect review.** Only the owner should perform these
+**Accepted and merged.** The following is historical guidance for the 007 upgrade.
+Use the Milestone 8 instructions above for the current release. Only the owner should perform these
 steps. Use a trusted private Windows session, test data, a sandbox account
 and a verified mailbox you control. Verification requests can send real
 Brevo email. No real cards, public webhook tunnels or live Stripe mode.
@@ -602,8 +661,7 @@ while historical reports remained available. Authenticated access persisted
 across server restarts.
 
 Independent source-code review is deferred until after the V2 demonstration.
-With no product selected, the diagnostic file status can show `Checking...`.
-This minor display issue can be addressed during Milestone 8 dashboard work.
+Milestone 8 corrects the initial file status when no product is selected.
 
 ### Milestone 6 regression checklist
 
@@ -751,6 +809,7 @@ downloads use no-store. No static route serves private storage.
 | GET /api/auth/pending | Recover an outstanding form for the bound browser without sending mail |
 | POST /api/auth/verify | Submit email and six digits in JSON to establish the customer session |
 | POST /api/auth/logout | Revoke this session and clear its cookie |
+| GET /api/account | Read the authenticated customer ID and verified email without session renewal or inspector output |
 | GET /api/status | Read customer ID, owned history and diagnostic availability without renewal |
 | POST /api/diagnostic | Download the verified active version's SQL as an attachment |
 | POST /api/upload | Submit the selected version's UTF-8 JSON with a positive Content-Length and application/json content type |
@@ -1066,11 +1125,56 @@ Checkout URL and provider credentials. Treat the actual hosted link as private.
 
 ## Transactional email
 
-The server uses Brevo for explicit verification requests. Report polling,
-customer history, logout, cleanup and Stripe purchases never send application mail.
+The server uses Brevo for explicit verification requests and confirmed Stripe
+purchases. Polling, viewing history, logout and cleanup never enqueue email.
 The owner utility operates independently of the web server and cleanup.
 Local Windows access to the project, environment and database defines the
 operator boundary. No administrator interface is included.
+
+### Purchase delivery and recovery
+
+The same transaction that records a verified Stripe success inserts one
+`purchase_fulfillment` row per audience, keyed by payment and audience,
+with a unique operation UUID. Both webhook handling and background
+reconciliation use this transition. Browser activity is unnecessary. An
+earlier pending Checkout newly confirmed after upgrade can generate mail.
+
+A server thread locks one due obligation at a time, skipping locked rows.
+It checks the successful Stripe payment against its paid report and verified
+owner. The receipt uses frozen terms and the local confirmation time in UTC.
+The worker reads and validates the retained repair using its stored size and
+digest. It never regenerates SQL from current catalog settings. Each recipient
+gets one ZIP containing the original report-specific SQL file because
+[Brevo's attachment list](https://developers.brevo.com/reference/send-transac-email)
+includes ZIP and omits SQL. Only the customer message includes recovery steps.
+
+The worker commits the email ledger and attempt claim before calling Brevo.
+The existing email retry limits below apply independently to each operation.
+Restart resumes unclaimed jobs and due safe retries. Configuration or repair
+problems set `blocked_by` and defer local checks by one minute without sending.
+Correct private settings and restart, or recover the exact file from a trusted
+backup. A retry cannot switch recipient or sender once the message exists.
+Email failures never revoke purchased access.
+
+Inspect privately in pgAdmin using this read-only query.
+
+```sql
+SELECT q.payment_id, q.audience, q.operation_id, q.blocked_by,
+       m.status, m.attempt_count, a.retry_delay_seconds
+FROM purchase_fulfillment q
+LEFT JOIN email_messages m USING (operation_id)
+LEFT JOIN email_delivery_attempts a
+  ON a.message_id = m.id AND a.attempt_number = m.attempt_count
+ORDER BY q.payment_id DESC, q.audience;
+```
+
+A null status means no submission yet. A temporary failure without a retry
+delay has stopped. After five minutes a stale submission becomes uncertain.
+Use the existing status and refresh commands below with the operation UUID
+to investigate ambiguous outcomes. Never reset jobs or automatically resend.
+Provider acceptance does not guarantee inbox delivery. Delivery evidence
+requires explicit refresh. There is no automatic resend for bounces or
+permanent failures. Customers retain verified website recovery.
 
 ### Owner email acceptance
 
@@ -1207,7 +1311,7 @@ flowchart TD
   `submitting`. Local status, replay or refresh closes a claim at least five
   minutes old as `uncertain`. This conservative cutoff never permits a resend.
   Stopping before claim leaves `recorded`. Stopping during backoff leaves
-  `temporary_failure`. There is no automatic restart or stored payload.
+  `temporary_failure`. Verification and infrastructure mail have no automatic restart or stored payload.
 
 ### Delivery evidence and privacy
 
@@ -1246,7 +1350,7 @@ timestamps. A later refresh can confirm delivery after a reported failure.
 Reconciliation keeps the original attempt outcome for auditing. See
 [Brevo's report definitions](https://help.brevo.com/hc/en-us/articles/208858829-Review-your-transactional-email-reports).
 
-Both templates render plain text and escaped HTML in memory. The client sends
+Templates render plain text and escaped HTML in memory. The client sends
 only HTML, following the [single body type guidance](https://developers.brevo.com/docs/send-a-transactional-email).
 The verification template accepts six supplied ASCII digits and an
 expiry of 1–1440 minutes. It creates no codes, challenges or accounts.
@@ -1275,6 +1379,28 @@ node --test tests/test_frontend.js
 git diff --check
 ```
 
+### Milestone 8 verification record
+
+All **545 distinct checks passed** on Windows, up from 532. The full
+commands above returned 519 pytest passes, 16 overlapping unittest passes
+and 26 Node passes. No failures or skips. Dependency consistency passed.
+The frontend suite runs the real page script in a simulated DOM. PostgreSQL
+tests use verified isolated schemas, disposable files and mocked transports.
+Coverage includes upgrade from 007 with historical Stripe and simulated
+purchases, concurrent claims, duplicate events, conservative recovery,
+attachment bytes for both products, and fresh-browser verification after
+restart. A seven-report regression checks card selection, highlighting,
+scrolling and historical purchase access without a dropdown.
+
+Focused commands included the following.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/test_reports.py -xq --tb=short
+.\.venv\Scripts\python.exe -m pytest tests/test_fulfillment.py tests/test_migrations.py -q --tb=short
+.\.venv\Scripts\python.exe -m pytest tests/test_migrations.py::test_008_keeps_historical_stripe_access_without_mail -q --tb=short
+.\.venv\Scripts\python.exe -m pip check
+```
+
 ### Milestone 7 verification record
 
 After the compatibility fix, **510 pytest and 22 Node cases passed**
@@ -1283,8 +1409,7 @@ No failures or skips. Tests exercised the actual serialized card filter,
 the pinned SDK field contract, migration from 006, sanitized diagnostics,
 cached rejection, ambiguous creation, key replacement, duplicate prevention
 and guarded recovery. All provider interactions were mocked. The owner
-confirmed sandbox authentication and connectivity separately. The new
-Checkout request still awaits browser acceptance.
+confirmed sandbox authentication and connectivity separately. The owner subsequently confirmed Milestone 7 acceptance.
 
 The clean baseline at `c3b5841` passed 433 pytest cases and 16 Node cases
 (449 distinct). The original Milestone 7 Windows run passed **504 pytest and 22 Node
@@ -1399,19 +1524,16 @@ access, production script security and advanced privacy controls. See
 [PLANS.md](PLANS.md) for boundaries and account gates. Production requires
 HTTPS and Secure cookies. Local HTTP cookies are shared across ports on the
 same host. Use a trusted local machine and browser profile. This threaded
-local server relies on PostgreSQL for coordination. A Brevo request occupies
-its request thread through bounded retries. Interrupted sends have no durable
-body or background resend. Challenge and session metadata currently remain
+local server relies on PostgreSQL for coordination. A verification request occupies
+its request thread through bounded retries. Purchase mail runs independently
+while the server is running. Interrupted in-flight sends require review. Challenge and session metadata currently remain
 in PostgreSQL. Review retention and production abuse controls before deployment.
 
 ### Other planned work
 
 Refund and dispute access changes require separate owner policy and
-authorization. The customer dashboard and local administration are
-planned. Milestone 8 will use Brevo for purchase receipts, verified
-customer script delivery and administrator notifications with the purchased
-script. The development inspector stays visible until Milestone 9 adds local
-view management. See [PLANS.md](PLANS.md) for scope.
+authorization. Local administration and view management are deferred to
+Milestone 9. The development inspector stays visible. See [PLANS.md](PLANS.md) for scope.
 
 ## Development Notes
 

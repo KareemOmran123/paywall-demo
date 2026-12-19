@@ -13,8 +13,8 @@ every milestone. See [README_V2.md](README_V2.md) for what runs today.
 | 4. Brevo email infrastructure | **Merged and functionally accepted** | Work in `9091642`, merged in `c918834`. Owner confirmed live delivery and reconciliation. 301 automated checks passed |
 | 5. Customer registration, email verification and authentication | **Merged and functionally accepted** | Work in `1f883eb`, merged in `7114413`. 367 distinct automated checks and 11/11 owner browser tests passed |
 | 6. Product management, diagnostic categories and script versioning | **Accepted by the owner** | Owner applied migration 005 to development, confirmed all 13 tables and completed browser acceptance. 449 distinct automated checks passed |
-| 7. Stripe payment integration and payment lifecycle | **Compatibility fix, acceptance pending** | Owner applied 006. Migration 007, rejected-attempt recovery, browser retest and architect review pending |
-| 8. Customer dashboard, report history and fulfillment | Planned | Depends on ownership and payment history |
+| 7. Stripe payment integration and payment lifecycle | **Accepted and merged** | Owner confirmed migrations through 007 and 532 distinct checks. Merged at `f99a52b` |
+| 8. Customer dashboard, report history and fulfillment | **Manual functional acceptance passed** | Report History now uses selectable cards only. Final review pending |
 | 9. Local administration and view management | Planned | Local settings, catalog management and customer or development views |
 | 10. Final integration, end-to-end testing and V2 completion | Planned | Local acceptance and sign-off |
 
@@ -393,9 +393,7 @@ reports and persistence of authenticated access across server restarts.
   through 005. See [automated verification](README_V2.md#automated-verification).
 
 **Deferred work.** Independent source-code review is deferred until after the
-V2 demonstration. The diagnostic file status can show `Checking...` when no
-product is selected. This minor display issue can be addressed during
-Milestone 8 dashboard development.
+V2 demonstration. Milestone 8 resolves the initial diagnostic file status when no product is selected.
 
 **Approved scope**
 
@@ -419,14 +417,14 @@ Milestone 8 dashboard development.
 - **Deferred.** Milestone 9 adds local management screens. Leave advanced
   sandboxing and production script integrity infrastructure to V3.
 
-## Milestone 7 — Stripe payment integration and payment lifecycle · Implemented, acceptance pending
+## Milestone 7 — Stripe payment integration and payment lifecycle · Accepted and merged
 
 **Account preparation confirmed.** The owner authorized the sandbox on
 `milestone/07-stripe-payments` at `c3b5841`, with Stripe CLI 1.57.0 and
 private settings. Independent rotation of the CLI signing secret remains
 unresolved. Keep forwarding local. See the [owner checklist](README_V2.md#milestone-7-owner-acceptance)
 for development migration 007, listener verification and browser acceptance.
-Owner and technical architect review are pending. The original Windows regression
+The owner confirmed acceptance and merge through migration 007. The original Windows regression
 run passed 504 pytest cases and 22 standalone frontend cases, giving 526
 distinct checks. The 16 unittest cases also passed and overlap with pytest.
 Stripe and email provider calls were mocked.
@@ -439,7 +437,7 @@ now filters to cards using `allowed_payment_method_types`. Follow-up migration
 Older unbound attempts use lookup only. The owner can record a verified
 legacy rejection through the guarded [recovery procedure](README_V2.md#recover-the-rejected-checkout).
 Do not reuse the rejected key or change a bound Session. This is Milestone 7
-remediation. The dashboard and email fulfillment remain deferred.
+remediation.
 The follow-up regression run passed 510 pytest and 22 Node cases, giving
 532 distinct checks. All 16 overlapping unittest cases passed separately.
 
@@ -478,7 +476,16 @@ The follow-up regression run passed 510 pytest and 22 Node cases, giving
   separate authorization. Milestone 8 covers the dashboard, receipts,
   attachments, notifications and delivery tracking. Live charges are outside V2.
 
-## Milestone 8 — Customer dashboard, report history and fulfillment · Planned
+## Milestone 8 — Customer dashboard, report history and fulfillment · Manual functional acceptance passed
+
+Migration 008 adds two durable obligations per newly confirmed Stripe payment.
+The server uses the existing Brevo ledger and packages each original SQL file
+in a ZIP for both recipients. Existing purchases receive no backfill. The owner
+confirmed real Brevo delivery to both recipients, background fulfillment,
+attachment integrity, restart persistence, duplicate prevention and customer
+recovery. The follow-up removes the redundant dropdown from Report History.
+See the [acceptance record](README_V2.md#milestone-8-owner-acceptance).
+Stop for owner and architect review before Milestone 9.
 
 - **Business objective.** Let customers return to review their account, findings,
   payments and purchased files.

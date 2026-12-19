@@ -15,6 +15,7 @@ import catalog
 from email_config import validate_email_settings
 from reports import Reports
 import sessions
+from fulfillment import Fulfillment
 from sessions import RequestError
 from storage_files import artifact_name, check_path
 
@@ -362,6 +363,12 @@ class Server(BaseHTTPRequestHandler):
                 return self.reply(page.read_bytes(), html=True)
             if self.path == "/api/catalog":
                 return self.reply(app.list_catalog())
+            if self.path == "/api/account":
+                with app.connect() as conn:
+                    session = sessions.authenticated(conn, token)
+                    account = conn.execute("SELECT id AS customer_id, email FROM customers WHERE id=%s",
+                                           (session["customer_id"],)).fetchone()
+                return self.reply(account)
             if self.path == "/api/status":
                 return self.reply(app.history(token))
             if self.path == "/api/auth/pending":
@@ -448,6 +455,8 @@ def start():
     stop = threading.Event()
     background = threading.Thread(target=worker, args=(app.maintenance, stop), daemon=True)
     reconciliation = threading.Thread(target=payment_worker, args=(app.payments, stop), daemon=True)
+    delivery = threading.Thread(target=Fulfillment(app).run, args=(stop,), daemon=True)
+    delivery.start()
     background.start()
     reconciliation.start()
     try:
@@ -458,6 +467,7 @@ def start():
         stop.set()
         background.join()
         reconciliation.join(timeout=5)
+        delivery.join(timeout=5)
 
 
 if __name__ == "__main__":

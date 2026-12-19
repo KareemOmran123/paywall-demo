@@ -46,7 +46,7 @@ def require_current(conn):
     for table in ("guest_sessions", "reports", "report_files", "payment_attempts",
                   "email_messages", "email_delivery_attempts", "customers",
                   "customer_sessions", "verification_challenges", "diagnostic_categories",
-                  "diagnostic_products", "diagnostic_script_versions", "payment_events"):
+                  "diagnostic_products", "diagnostic_script_versions", "payment_events", "purchase_fulfillment"):
         if not conn.execute("SELECT to_regclass(%s) AS name", (table,)).fetchone()["name"]:
             raise RuntimeError("Incomplete database schema.")
     guards = conn.execute("""
