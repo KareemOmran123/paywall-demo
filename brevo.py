@@ -1,5 +1,6 @@
 """Fixed-origin Brevo REST transport and event normalization."""
 
+from base64 import b64encode
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from http.client import HTTPSConnection, HTTPException
@@ -165,6 +166,9 @@ class BrevoClient:
             "headers": {"idempotencyKey": str(operation_id)},
             "tags": [operation_id.hex],
         }
+        if email.attachment:
+            name, content = email.attachment
+            payload["attachment"] = [{"name": name, "content": b64encode(content).decode("ascii")}]
         result = self._request("POST", "/v3/smtp/email", json.dumps(payload).encode("utf-8"))
         if isinstance(result, Submission):
             return result

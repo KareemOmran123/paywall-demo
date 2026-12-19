@@ -47,7 +47,6 @@ async function page(customer = 1001, pending = {}, hash = "", data = catalog, la
         },
         URL: {createObjectURL: () => "blob:example"},
         customer,
-        Option: class { constructor(text, value) { this.text = text; this.value = value; } },
         crypto: {randomUUID: () => String(++issued)},
         setTimeout() {}, // Suppress the next scheduled poll.
         async fetch(path, options) {
@@ -55,6 +54,9 @@ async function page(customer = 1001, pending = {}, hash = "", data = catalog, la
                 assert.equal(options.method, "GET");
                 return reply(200, data);
             }
+            if (path === "/api/account") return context.accountError || reply(200, {
+                customer_id: context.customer, email: context.customer + "@example.com"
+            });
             if (path === "/api/status") return context.customer
                 ? reply(200, {reports, diagnostic_exists: true, customer_id: context.customer})
                 : reply(401, {error: "Sign in."});
@@ -92,6 +94,13 @@ test("upload outage preserves the selection and key through retry", async () => 
 });
 
 
+function assertSelected(elements, id) {
+    assert.equal(elements.reportId.textContent, id);
+    const selected = elements.reportList.children.filter(row => row["aria-pressed"] === "true");
+    assert.equal(selected.length, 1);
+    assert.ok(selected[0].children[1].textContent.endsWith(id.slice(0, 8)));
+}
+
 const reportId = "12345678-1234-4321-a321-123456789012";
 const locked = {report_id: reportId, created_at: "2026-01-01", health_score: 70,
     product_name: "Original repair", diagnostic_version: 1, price_minor: 3199, currency: "USD",
@@ -119,14 +128,14 @@ test("purchase uses snapshot price, disables during request and redirects once w
     await request;
     assert.equal(location.redirect, hosted);
     assert.doesNotMatch(elements.response.textContent, /fictional/);
-    assert.equal(elements.history.value, reportId);
+    assertSelected(elements, reportId);
 });
 
 test("return restores the right report, pending stays locked and backend confirmation enables download", async () => {
     const reports = [{...locked, report_id: "newest"}, open];
     const {context, elements, location, calls} = await page(1001, {}, "#success/" + reportId, catalog, {reports});
     assert.equal(location.hash, "");
-    assert.equal(elements.history.value, reportId);
+    assertSelected(elements, reportId);
     assert.match(elements.reportStatus.textContent, /pending/);
     assert.equal(elements.access.textContent, "Denied");
     assert.equal(elements.downloadButton.hidden, true);
@@ -176,7 +185,7 @@ test("Stripe error keeps report selection and recovery state", async () => {
     await context.pay();
     assert.match(elements.checkoutMessage.textContent, /Stripe unavailable/);
     assert.match(elements.storageMessage.textContent, /protected/);
-    assert.equal(elements.history.value, reportId);
+    assertSelected(elements, reportId);
     assert.equal(elements.payButton.disabled, true);
     assert.equal(location.redirect, undefined);
 });
@@ -206,8 +215,8 @@ test("lost acceptance reply reuses the original request and selects one report",
     assert.equal(uploads[0].key, "1");
     assert.equal(uploads[1].key, uploads[0].key);
     assert.equal(uploads[1].body, file);
-    assert.equal(elements.history.value, "first");
-    assert.equal(elements.history.children.length, 2); // Prompt plus one report.
+    assertSelected(elements, "first");
+    assert.equal(elements.reportList.children.length, 1);
     assert.equal(elements.retry.hidden, true);
 });
 
@@ -265,7 +274,7 @@ test("sign-in preserves leading zeros, suppresses double clicks and restores his
     assert.equal(elements.signIn.hidden, true);
     assert.match(elements.identity.textContent, /1001/);
     assert.equal(elements.workflow.hidden, false);
-    assert.equal(elements.history.value, "purchase");
+    assertSelected(elements, "purchase");
     assert.doesNotMatch(script, /localStorage|sessionStorage|document\.cookie/);
 });
 
@@ -382,8 +391,8 @@ test("switching products clears the retry and retains independently priced histo
     context.selectProduct(securityProduct);
     assert.equal(elements.signIn.hidden, true);
     assert.equal(elements.diagnosticActions.hidden, false);
-    assert.equal(elements.history.children.length, 2);
-    assert.match(elements.history.children[1].text, /Retired product v3/);
+    assert.equal(elements.reportList.children.length, 1);
+    assert.match(elements.reportList.children[0].children[0].textContent, /Retired product v3/);
     context.respond = () => reply(200, {});
     await context.selectReport("old");
     assert.equal(elements.reportTitle.textContent, "Retired product");
@@ -405,4 +414,67 @@ test("catalog text is inert and a third product needs no frontend changes", asyn
     assert.match(elements.productTerms.textContent, /USD 0\.01/);
     assert.equal(calls.length, 0);
     assert.doesNotMatch(script, /innerHTML|insertAdjacentHTML|localStorage|sessionStorage|document\.cookie/);
+});
+
+test("dashboard shows verified identity and clears report details after logout", async () => {
+    const {elements, context, reports} = await page();
+    assert.match(elements.verifiedEmail.textContent, /1001@example.com/);
+    assert.match(elements.historyStatus.textContent, /No reports/);
+    reports.push({...locked, health_score: 78, product_name: "Example", diagnostic_version: 2},
+        {...open, report_id: "other", product_name: "Security", health_score: 40});
+    await context.poll();
+    const [first, second] = elements.reportList.children;
+    assert.match(first.children[0].textContent, /Example v2/);
+    assert.match(first.children[2].textContent, /78.*USD/);
+    assert.match(second.children[0].textContent, /Security.*Pending/);
+    await second.onclick();
+    assertSelected(elements, "other");
+    assert.match(elements.payButton.textContent, /Resume/);
+    context.customer = null;
+    await context.poll();
+    assert.equal(elements.verifiedEmail.textContent, "");
+    assert.equal(elements.reportList.children.length, 0);
+});
+
+test("expired dashboard entry keeps the score and denies checkout and download", async () => {
+    const {context, reports, elements} = await page();
+    reports.push({...locked, seconds_remaining: 0, health_score: 40, purchasable: false});
+    await context.poll();
+    const [entry] = elements.reportList.children;
+    assert.match(entry.children[0].textContent, /Expired/);
+    await entry.onclick();
+    assert.equal(elements.payButton.disabled, true);
+    assert.equal(elements.downloadButton.hidden, true);
+    assert.equal(elements.score.textContent, "40/100");
+});
+
+test("failed account switch clears prior identity and reports and shows recovery guidance", async () => {
+    const {context, elements} = await page();
+    context.customer = 1002;
+    context.accountError = reply(503, {error: "Unavailable"});
+    await context.poll();
+    assert.equal(elements.verifiedEmail.textContent, "");
+    assert.equal(elements.workflow.hidden, true);
+    assert.match(elements.authMessage.textContent, /Reload/);
+});
+
+test("long history uses only cards and scrolls to the selected historical purchase", async () => {
+    const {context, elements, reports, calls} = await page();
+    reports.push(...Array.from({length: 6}, (_, i) => ({...locked, report_id: "item-" + i})));
+    reports.push({...locked, report_id: "legacy", paid: true, provider: "simulated", purchasable: false});
+    await context.poll();
+    assert.doesNotMatch(html, /<select\b[^>]*id="history"/i);
+    assert.equal(elements.reportList.children.length, 7);
+    let alignment;
+    elements.reportStatus.scrollIntoView = options => { alignment = options.block; };
+    await elements.reportList.children[6].onclick();
+    assert.equal(calls.at(-1).path, "/api/reports/legacy/select");
+    assert.equal(alignment, "center");
+    assertSelected(elements, "legacy");
+    assert.equal(elements.downloadButton.hidden, false);
+    await context.poll();
+    assertSelected(elements, "legacy");
+    await elements.reportList.children[0].onclick();
+    assertSelected(elements, "item-0");
+    assert.equal(elements.downloadButton.hidden, true);
 });

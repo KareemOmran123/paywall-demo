@@ -43,6 +43,15 @@ class RefreshError(RuntimeError):
         super().__init__(message + ".")
 
 
+def retry_delay(result, number, delays, limit):
+    if (result.outcome == "temporary_failure" and result.retry_after is not None
+            and number <= len(delays)):
+        wait = max(delays[number - 1], result.retry_after)
+        if wait <= limit:
+            return wait
+    return None
+
+
 class EmailService:
     def __init__(self, store, provider, settings, sender):
         validate_email_settings(settings)
@@ -68,12 +77,7 @@ class EmailService:
             # Both creation and claim have committed before any network I/O.
             self.store.claim(operation_id, number)
             result = self.provider.send(operation_id, self.sender, recipient, email)
-            delay = None
-            if (result.outcome == "temporary_failure" and result.retry_after is not None
-                    and number <= len(self.delays)):
-                wait = max(self.delays[number - 1], result.retry_after)
-                if wait <= self.delay_limit:
-                    delay = wait
+            delay = retry_delay(result, number, self.delays, self.delay_limit)
             try:
                 recorded = self.store.finish(operation_id, number, result, delay)
             except (psycopg.Error, RuntimeError) as error:

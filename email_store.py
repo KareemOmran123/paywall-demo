@@ -61,18 +61,7 @@ class EmailStore:
 
     def claim(self, key, number):
         with self.connect() as conn:
-            row = _locked(conn, key)
-            expected = "recorded" if number == 1 else "temporary_failure"
-            if row["status"] != expected or number != row["attempt_count"] + 1:
-                raise RuntimeError("Email attempt cannot be claimed.")
-            started = conn.execute("""
-                INSERT INTO email_delivery_attempts (message_id, attempt_number)
-                VALUES (%s, %s) RETURNING started_at
-            """, (row["id"], number)).fetchone()["started_at"]
-            conn.execute("""
-                UPDATE email_messages SET status = 'submitting', attempt_count = %s, updated_at = %s
-                WHERE id = %s
-            """, (number, started, row["id"]))
+            claim_attempt(conn, key, number)
 
     def finish(self, key, number, result, delay):
         with self.connect() as conn:
@@ -108,3 +97,18 @@ class EmailStore:
                     delivered_at = CASE WHEN %s THEN statement_timestamp() END,
                     updated_at = statement_timestamp() WHERE id = %s
             """, (best.status, best.provider_id, best.occurred_at, best.status == "delivered", row["id"]))
+
+
+def claim_attempt(conn, key, number):
+    row = _locked(conn, key)
+    expected = "recorded" if number == 1 else "temporary_failure"
+    if row["status"] != expected or number != row["attempt_count"] + 1:
+        raise RuntimeError("Email attempt cannot be claimed.")
+    started = conn.execute("""
+        INSERT INTO email_delivery_attempts (message_id, attempt_number)
+        VALUES (%s, %s) RETURNING started_at
+    """, (row["id"], number)).fetchone()["started_at"]
+    conn.execute("""
+        UPDATE email_messages SET status = 'submitting', attempt_count = %s, updated_at = %s
+        WHERE id = %s
+    """, (number, started, row["id"]))

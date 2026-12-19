@@ -236,6 +236,11 @@ class Payments:
             """, (status, session.get("payment_intent"), pending and session["status"] == "complete",
                   None if pending else now, now, now, issue,
                   now + timedelta(seconds=delay) if pending else None, current["id"]))
+            if status == "succeeded":
+                conn.execute("""
+                    INSERT INTO purchase_fulfillment (payment_id, audience)
+                    VALUES (%s, 'customer'), (%s, 'administrator')
+                """, (current["id"], current["id"]))
             # A fresh retrieval also resolves earlier verified notifications left
             # unfinished by a timeout or a crash. Never rewrite a completed event.
             conn.execute("""

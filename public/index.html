@@ -54,16 +54,6 @@
             color: #64748b;
         }
 
-        select {
-            width: 100%;
-            padding: 12px;
-            font-size: 14px;
-            border: 1px solid #cbd5e1;
-            border-radius: 6px;
-            color: #1e293b;
-            background: white;
-        }
-
         .layout > div { min-width: 0; }
         #catalog, #selection, #reportTitle { overflow-wrap: anywhere; }
         #catalog { row-gap: 0; }
@@ -242,6 +232,14 @@
         .alternatives, #account { display: flex; gap: 10px; align-items: center; }
         .alternatives button { padding-inline: 6px; }
         #account { justify-content: space-between; padding-block: 12px; }
+        #account > div, .historyRow { overflow-wrap: anywhere; min-width: 0; }
+        #verifiedEmail { display: block; margin-top: 4px; }
+        #reportList { max-height: 310px; overflow: auto; }
+        .historyRow { display: grid; gap: 5px; text-align: left; background: #f8fafc;
+            color: #1e293b; border: 1px solid #cbd5e1; padding: 12px; }
+        .historyRow:hover, .historyRow[aria-pressed="true"] { background: #eff6ff; border-color: #2563eb; }
+        .historyRow span { font-weight: normal; font-size: 13px; color: #475569; }
+        .historyRow:focus-visible { outline-offset: -3px; }
         #logout { width: auto; margin: 0; flex-shrink: 0; }
         :focus-visible { outline: 3px solid #2563eb; outline-offset: 3px; }
         @media (max-width: 480px) {
@@ -298,7 +296,10 @@
     </section>
 
     <div id="account" class="card" hidden>
-        <strong id="identity"></strong>
+        <div>
+            <strong id="identity"></strong>
+            <span class="muted" id="verifiedEmail"></span>
+        </div>
         <button class="secondary" id="logout" onclick="signOut()">Sign out</button>
     </div>
 
@@ -326,10 +327,9 @@
 
                 <p class="muted" id="uploadMessage" role="status"></p>
                 <button class="secondary" id="retry" onclick="sendUpload()" hidden>Retry Upload</button>
-                <h2><label for="history">Report History</label></h2>
-                <select id="history" onchange="selectReport(this.value)">
-                    <option value="">Choose a report</option>
-                </select>
+                <h2 id="historyHeading">Report History</h2>
+                <p id="historyStatus" class="muted" role="status">Loading reports...</p>
+                <div id="reportList" role="group" aria-labelledby="historyHeading"></div>
                 <button class="secondary" onclick="newDiagnostic()">New Diagnostic</button>
             </div>
 
@@ -425,7 +425,7 @@
                         <div class="file-entry" id="diagnosticFile">No selection</div>
 
                         <div class="file-status" id="diagnosticFileStatus">
-                            Checking...
+                            No selection
                         </div>
 
                     </div>
@@ -567,7 +567,6 @@
             if (busy) return;
             clearPendingUpload();
             choose("");
-            el("history").value = "";
             setText("uploadMessage", "");
             displayProduct(item);
             if (customer === null) showSignIn();
@@ -614,7 +613,6 @@
             if (busy) return;
             clearPendingUpload();
             choose("");
-            el("history").value = "";
             setText("uploadMessage", "");
             displayProduct(null);
             return loadCatalog();
@@ -627,8 +625,9 @@
             clearPendingUpload();
             el("outputFile").value = "";
             lastHistory = "";
-            el("history").replaceChildren(new Option("Choose a report", ""));
-            el("history").value = "";
+            setText("verifiedEmail", "");
+            setText("historyStatus", "Loading reports...");
+            el("reportList").replaceChildren();
             el("workflow").hidden = el("account").hidden = true;
             el("signIn").hidden = !product;
             el("historyAccess").hidden = !!product;
@@ -866,14 +865,36 @@
             return data;
         }
 
+        function historyRow(report, title) {
+            const row = element("button", "", "historyRow");
+            row.setAttribute("aria-pressed", String(report.report_id === selected));
+            const date = new Date(report.created_at).toLocaleString();
+            const score = report.health_score + "/100";
+            const purchased = report.confirmed_at ? " | Paid " + new Date(report.confirmed_at).toLocaleDateString() : "";
+            row.append(element("strong", title),
+                element("span", date + " | " + report.report_id.slice(0, 8)),
+                element("span", "Score " + score + " | " + price(report) + purchased));
+            row.onclick = async () => {
+                if (busy) return;
+                await selectReport(report.report_id);
+                el("reportStatus").scrollIntoView?.({block: "center"});
+            };
+            return row;
+        }
+
         async function refresh() {
-            const version = ++revision;
+            let version = ++revision;
             try {
                 const data = await request("/api/status", {post: false, inspect: false});
                 if (version !== revision) return;
                 if (customer !== data.customer_id) {
                     clearCustomer();
+                    version = revision;
+                    const account = await request("/api/account", {post: false, inspect: false});
+                    if (version !== revision) return;
+                    if (account.customer_id !== data.customer_id) throw new Error("Account changed.");
                     customer = data.customer_id;
+                    setText("verifiedEmail", "Verified email | " + account.email);
                     setText("identity", "Customer #" + customer);
                     setText("response", JSON.stringify({authenticated: true, customer_id: customer}, null, 2));
                     el("workflow").hidden = el("account").hidden = false;
@@ -904,18 +925,21 @@
                         setText("checkoutMessage", "Cancellation unconfirmed. Check the payment status before retrying.");
                     }
                 }
-                const options = reports.map(r => {
-                    const state = r.paid ? "Paid" : r.reserved ? "Pending" :
-                        !r.seconds_remaining ? "Expired" : r.purchasable ? "Locked" : "Unavailable";
-                    const title = r.product_name + " v" + r.diagnostic_version + " · " + state;
-                    return [title + " · " + new Date(r.created_at).toLocaleString() + " · " + r.report_id.slice(0, 8), r.report_id];
+                const titles = reports.map(r => {
+                    const state = r.paid ? (r.provider === "simulated" ? "Paid (simulation)" : "Paid") :
+                        r.reserved ? (r.payment_status === "open" ? "Pending - resume Checkout" : "Pending") :
+                        !r.seconds_remaining ? "Expired" : r.purchasable ? "Unpaid" : "Unavailable";
+                    return r.product_name + " v" + r.diagnostic_version + " · " + state;
                 });
-                const signature = JSON.stringify(options);
+                setText("historyStatus", reports.length ?
+                    "Select a report to review findings and purchase options." :
+                    "No reports yet. Choose a diagnostic and upload its results to get started.");
+                const signature = JSON.stringify([selected, titles, reports.map(r =>
+                    [r.report_id, r.created_at, r.confirmed_at, r.health_score, r.price_minor, r.currency])]);
                 if (signature !== lastHistory) {
-                    el("history").replaceChildren(new Option("Choose a report", ""), ...options.map(o => new Option(...o)));
+                    el("reportList").replaceChildren(...reports.map((r, i) => historyRow(r, titles[i])));
                     lastHistory = signature;
                 }
-                el("history").value = selected;
                 if (report && (landing || currentReport?.payment_status !== report.payment_status && currentReport?.reserved)) {
                     setText("response", JSON.stringify(report, null, 2));
                 }
@@ -934,6 +958,7 @@
                     } else if (customer === null) {
                         signedOut("Could not load your account. Reload this page to try again.");
                     } else {
+                        setText("historyStatus", "Could not update reports. Retrying automatically.");
                         render(null);
                         showError(error);
                     }
@@ -946,7 +971,6 @@
             busy = true;
             ++revision;
             updateControls();
-            el("history").disabled = true;
             setText("uploadMessage", "");
             try {
                 await run();
@@ -956,7 +980,6 @@
                 if (customer !== null) await refresh();
                 busy = false;
                 updateControls();
-                el("history").disabled = false;
             }
         }
 

@@ -11,6 +11,7 @@ class Email:
     subject: str
     text: str
     html: str
+    attachment: tuple[str, bytes] | None = None
 
 
 def _render(kind, subject, *paragraphs):
