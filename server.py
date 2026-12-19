@@ -250,12 +250,17 @@ class Server(BaseHTTPRequestHandler):
         if port == 80:
             allowed.update({"127.0.0.1", "localhost"})
         origin = self.header("Origin")
-        if (host not in allowed or (post or origin is not None) and origin != f"http://{host}"
-                or self.header("Sec-Fetch-Site") not in (None, "none", "same-origin")
+        webhook = post and self.path == "/api/stripe/webhook"
+        landing = not post and self.path == "/checkout-return"
+        if host not in allowed or not webhook and (
+                (post or origin is not None) and origin != f"http://{host}"
+                or not landing and self.header("Sec-Fetch-Site") not in (None, "none", "same-origin")
                 or post and self.header("X-Demo-Action") != "explicit"):
             raise RequestError(403, "Same-origin request required.")
         if self.header("Transfer-Encoding") is not None:
             raise RequestError(400, "Unsupported transfer encoding.")
+        if webhook or landing:
+            return {}
         raw = self.header("Cookie") or ""
         cookies = {}
         for field in raw.split(";"):
@@ -352,7 +357,7 @@ class Server(BaseHTTPRequestHandler):
         app = self.server.app
         token = cookies.get("customer")
         if not post:
-            if self.path == "/":
+            if self.path in ("/", "/checkout-return"):
                 page = check_path(Path(__file__).absolute().parent / "public" / "index.html")
                 return self.reply(page.read_bytes(), html=True)
             if self.path == "/api/catalog":
@@ -362,6 +367,12 @@ class Server(BaseHTTPRequestHandler):
             if self.path == "/api/auth/pending":
                 return self.reply(app.auth.pending(cookies.get("browser"), cookies.get("preauth")))
         else:
+            if self.path == "/api/stripe/webhook":
+                signature = self.header("Stripe-Signature")
+                if not signature:
+                    raise RequestError(400, "Missing Stripe signature.")
+                app.payments.webhook(self.upload_body(256 * 1024), signature)
+                return self.reply({"received": True})
             if self.path in ("/api/auth/start", "/api/auth/request", "/api/auth/verify"):
                 return self.sign_in(cookies)
             if self.path == "/api/upload":
@@ -389,7 +400,7 @@ class Server(BaseHTTPRequestHandler):
                     sessions.authenticated(conn, token)
                 return self.reply({"message": "Selection cleared. History retained."})
 
-        match = re.fullmatch(r"/api/reports/([^/]+)(?:/(select|results|pay|download))?", self.path)
+        match = re.fullmatch(r"/api/reports/([^/]+)(?:/(select|results|checkout|cancel|download))?", self.path)
         if match:
             report_id = uuid_value(match[1])
             action = match[2]
@@ -399,9 +410,11 @@ class Server(BaseHTTPRequestHandler):
                 return self.reply(app.results(token, report_id, explicit=post))
             if post and action == "select":
                 return self.reply(app.summary(token, report_id, select=True))
-            if post and action == "pay":
-                app.pay(token, report_id, uuid_value(self.header("Idempotency-Key")))
-                return self.reply({"paid": True, "message": "Simulated payment confirmed."})
+            if post and action in ("checkout", "cancel"):
+                key = uuid_value(self.header("Idempotency-Key"))
+                if action == "cancel":
+                    return self.reply(app.cancel_checkout(token, report_id, key))
+                return self.reply(app.checkout(token, report_id, key))
             if post and action == "download":
                 return self.reply(app.download(token, report_id), filename="repair.sql")
         raise RequestError(404, "Not found.")
@@ -418,13 +431,25 @@ def worker(maintenance, stop):
             stop.wait(4)
 
 
+def payment_worker(payments, stop):
+    # Keep provider timeouts off the file maintenance thread.
+    while not stop.is_set():
+        try:
+            payments.run_once()
+        except (RuntimeError, OSError, psycopg.Error):
+            print("Payment reconciliation unavailable. Will retry.")
+        stop.wait(5)
+
+
 def start():
     validate_config(CONFIG)
     app = Reports(CONFIG)
     app.maintenance.run_once(audit=True)
     stop = threading.Event()
     background = threading.Thread(target=worker, args=(app.maintenance, stop), daemon=True)
+    reconciliation = threading.Thread(target=payment_worker, args=(app.payments, stop), daemon=True)
     background.start()
+    reconciliation.start()
     try:
         with LocalServer(app, CONFIG["server"]["port"]) as server:
             print(f"Website running at http://127.0.0.1:{server.server_port}")
@@ -432,6 +457,7 @@ def start():
     finally:
         stop.set()
         background.join()
+        reconciliation.join(timeout=5)
 
 
 if __name__ == "__main__":

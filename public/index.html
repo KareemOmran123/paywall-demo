@@ -256,7 +256,7 @@
 
     <h1>Database Paywall Demo</h1>
 
-    <p class="subtitle">Choose a fictional diagnostic. The SQL script and preview are free. Each repair is a separate simulated purchase.</p>
+    <p class="subtitle">Choose a fictional diagnostic. The SQL script and preview are free. Each repair is a separate Stripe sandbox purchase.</p>
 
     <section id="browse" aria-label="Diagnostic catalog">
         <div class="layout" id="catalog"></div>
@@ -351,11 +351,13 @@
                     <strong id="warnings">--</strong>
                 </div>
 
-                <h2 id="reportStatus">No report generated</h2>
+                <h2 id="reportStatus" role="status">No report generated</h2>
+                <p class="muted">Stripe sandbox only. Use test cards. No real money is charged.</p>
+                <p id="checkoutMessage" role="status"></p>
 
                 <button class="green" id="payButton"
                         onclick="pay()" disabled>
-                    Unlock Report (Simulated)
+                    Purchase Repair
                 </button>
 
                 <button class="secondary" id="resultsButton" onclick="getResults()" disabled>
@@ -464,6 +466,14 @@
 
 
                 <div class="row">
+                    <span>Payment provider</span>
+                    <strong id="provider">--</strong>
+                </div>
+                <div class="row">
+                    <span>Report price</span>
+                    <strong id="reportPrice">--</strong>
+                </div>
+                <div class="row">
                     <span>Payment status</span>
                     <strong id="paid">--</strong>
                 </div>
@@ -474,7 +484,7 @@
                 </div>
 
                 <div id="countdown" hidden>
-                    <h2>Time Left to Purchase</h2>
+                    <h2>Time Left to Start Checkout</h2>
                     <div class="timer" id="timer"></div>
                     <div class="progress"><div id="progressBar"></div></div>
                 </div>
@@ -507,6 +517,12 @@
         let revision = 0;
         let pendingUpload = null;
         let paymentKey = null;
+        let currentReport = null;
+        let returning = null;
+        if (window.location.pathname === "/checkout-return") {
+            returning = /^#(success|cancel)\/([a-f0-9-]{36})(?:\/([a-f0-9-]{36}))?$/.exec(window.location.hash);
+            window.history.replaceState(null, "", "/");
+        }
         let lastHistory = "";
 
         let customer = null;
@@ -658,6 +674,7 @@
         }
 
         function updateControls() {
+            el("payButton").disabled = busy || !canCheckout(currentReport);
             for (const id of ["changeProduct", "getDiagnostic", "uploadButton"]) el(id).disabled = busy;
             el("requestButton").disabled = checking || busy;
             el("email").readOnly = busy;
@@ -738,23 +755,33 @@
         function choose(id) {
             selected = id;
             paymentKey = null;
+            setText("checkoutMessage", "");
             setText("results", "");
             setText("response", "Waiting for request…");
             render(null);
         }
 
+        function canCheckout(report) {
+            return report && !report.paid && (report.purchasable || report.payment_status === "open");
+        }
+
         function render(report) {
+            currentReport = report;
             const paid = report?.paid;
             const files = report?.files || {};
             setText("session", customer ?? "Signed out");
             setText("reportId", report?.report_id ?? "None");
             setText("stored", report ? "Yes" : "No");
             setText("scriptStored", files.repair === "available" ? "Yes" : "No");
-            setText("paid", report ? (paid ? "Paid" : "Unpaid") : "--");
+            setText("provider", report ? (report.provider === "simulated" ? "Legacy simulation" : "Stripe sandbox") : "--");
+            setText("reportPrice", report ? price(report) : "--");
+            setText("paid", report ? (paid ? "Confirmed" : report.payment_status || "Unpaid") : "--");
             setText("access", paid ? "Granted" : "Denied");
             setText("reportTitle", report?.product_name ?? "Database Health Report");
+            setText("resultsButton", paid ? "View Private Results" : "Attempt to Access Private Results");
             setText("reportTerms", report ? "Version " + report.diagnostic_version + " · Repair " + price(report) : "");
-            setText("payButton", report ? "Unlock Report · " + price(report) + " (Simulated)" : "Unlock Report (Simulated)");
+            const label = report?.reserved ? (report.payment_status === "open" ? "Resume Checkout" : "Checking payment") : "Purchase Repair";
+            setText("payButton", paid ? "Purchased" : report ? label + " — " + price(report) : label);
             setText("score", report ? report.health_score + "/100" : "--");
             setText("critical", report?.critical_issues ?? "--");
             setText("warnings", report?.warnings ?? "--");
@@ -762,7 +789,7 @@
             setText("repairFilename", report ? "Repair SQL" : "Empty");
             setText("uploadFileStatus", files.upload ?? "No selection");
             setText("repairFileStatus", files.repair ?? "No selection");
-            el("payButton").disabled = !report?.purchasable;
+            el("payButton").disabled = busy || !canCheckout(report);
             el("resultsButton").disabled = !report;
             el("downloadButton").hidden = !paid || files.repair !== "available";
             el("countdown").hidden = !report?.purchasable;
@@ -775,14 +802,25 @@
             let status = "No report selected";
             let message = "Choose a report or upload a sample.";
             if (paid) {
+                setText("checkoutMessage", report.provider === "simulated"
+                    ? "Historical simulated purchase." : "Stripe sandbox payment confirmed. View your private results below.");
                 status = files.repair === "available" ? "Report unlocked" : "Paid · repair unavailable";
                 message = "Purchased findings stay unlocked. Paid files have no expiration.";
+            } else if (report?.reserved) {
+                status = report.payment_status === "cancelling" ? "Confirming cancellation" : "Payment confirmation pending";
+                message = "Both files are protected while Stripe confirms the outcome. Private results stay locked.";
+                if (report.payment_issue === "card_failed") message += " Card declined. Resume to retry.";
+                if (report.payment_status === "uncertain") message += " Stripe is unavailable or the payment needs review. We’ll retry automatically.";
+            } else if (["cancelled", "expired"].includes(report?.payment_status)) {
+                status = report.payment_status === "cancelled" ? "Checkout cancelled" : "Checkout expired";
+                message = report.purchasable ? "You can start again before the original deadline."
+                    : "The purchase window has closed. Upload a new sample to purchase.";
             } else if (report?.seconds_remaining === 0) {
                 status = "Purchase window expired";
                 message = "The preview stays in history. Unpaid files expire separately. Upload again to purchase.";
             } else if (report?.purchasable) {
-                status = "Report locked";
-                message = "When time runs out, both unpaid files are removed. Your preview stays in history.";
+                status = report.payment_issue === "stripe_rejected" ? "Checkout rejected. You can try again." : "Report locked";
+                message = "Start Checkout before time runs out to protect both files. Your preview stays in history.";
             } else if (report) {
                 status = report.publication === "ready" ? "Files unavailable" : "File publication incomplete";
                 message = "Purchase blocked. Check back after recovery or upload a new sample.";
@@ -843,11 +881,32 @@
                     el("historyAccess").hidden = true;
                 }
                 const reports = data.reports;
+                const landing = returning;
+                if (landing) {
+                    returning = null;
+                    choose(landing[2]);
+                }
                 if (selected === null) selected = product ? "" : reports[0]?.report_id || "";
-                const report = reports.find(r => r.report_id === selected);
+                let report = reports.find(r => r.report_id === selected);
                 if (selected && !report) choose("");
+                if (report?.reserved && landing?.[1] === "cancel" && landing[3]) {
+                    setText("checkoutMessage", "Checking cancellation with Stripe…");
+                    const before = revision;
+                    try {
+                        const checked = await request(route("cancel"), {key: landing[3], inspect: false});
+                        if (before !== revision) return;
+                        report = checked;
+                        reports[reports.findIndex(r => r.report_id === selected)] = report;
+                        setText("checkoutMessage", "");
+                    } catch (error) {
+                        if (before !== revision) return;
+                        if (error.status === 401) return showError(error);
+                        setText("checkoutMessage", "Cancellation unconfirmed. Check the payment status before retrying.");
+                    }
+                }
                 const options = reports.map(r => {
-                    const state = r.paid ? "Paid" : !r.seconds_remaining ? "Expired" : r.purchasable ? "Locked" : "Unavailable";
+                    const state = r.paid ? "Paid" : r.reserved ? "Pending" :
+                        !r.seconds_remaining ? "Expired" : r.purchasable ? "Locked" : "Unavailable";
                     const title = r.product_name + " v" + r.diagnostic_version + " · " + state;
                     return [title + " · " + new Date(r.created_at).toLocaleString() + " · " + r.report_id.slice(0, 8), r.report_id];
                 });
@@ -857,11 +916,14 @@
                     lastHistory = signature;
                 }
                 el("history").value = selected;
+                if (report && (landing || currentReport?.payment_status !== report.payment_status && currentReport?.reserved)) {
+                    setText("response", JSON.stringify(report, null, 2));
+                }
                 render(report);
             } catch (error) {
                 if (version === revision) {
                     if (checking && error.status === 401) {
-                        signedOut("");
+                        signedOut(returning ? "Verify your email to return to your purchase." : "");
                         try {
                             const data = await authRequest("pending");
                             if (data.email) showCode(data);
@@ -976,10 +1038,24 @@
         }
 
         function pay() {
-            action(async () => {
+            if (busy || !canCheckout(currentReport)) return;
+            return action(async () => {
                 paymentKey ??= crypto.randomUUID();
-                await request(route("pay"), {key: paymentKey});
-                await findings(false);
+                setText("checkoutMessage", "Opening Stripe Checkout…");
+                try {
+                    const result = await request(route("checkout"), {key: paymentKey, inspect: false});
+                    setText("response", JSON.stringify({provider: "stripe", report_id: selected,
+                        price: price(currentReport), checkout: result.url ? "open" : "checking"}, null, 2));
+                    if (result.url?.startsWith("https://checkout.stripe.com/")) {
+                        window.location.assign(result.url);
+                    } else {
+                        setText("checkoutMessage", "Checking payment status…");
+                    }
+                } catch (error) {
+                    if (error.status === 409) paymentKey = null;
+                    setText("checkoutMessage", error.status ? error.message : "Connection lost. Check history before retrying.");
+                    throw error;
+                }
             });
         }
 

@@ -1,11 +1,12 @@
 # Database Paywall Demo V2
 
-A local Windows demo of database diagnostics with a free summary and a
-simulated paywall for detailed findings and a generated SQL repair script.
+A local Windows demo of database diagnostics with a free summary and
+Stripe sandbox Checkout for detailed findings and a generated SQL repair script.
+**Local demonstration only.** Start with the [Milestone 7 owner checklist](#milestone-7-owner-acceptance).
 
 ## Project Overview
 
-[The original V1 demo](README.MD) is preserved at `v1.0.0`. Milestone 6
+[The original V1 demo](README.MD) is preserved at `v1.0.0`. V2
 offers two fictional SQL Server demonstrations. Neither measures a real
 database's health or security. **Use fictional data only.**
 
@@ -16,8 +17,9 @@ database's health or security. **Use fictional data only.**
    cell as UTF-8 JSON, or use the matching file in `samples/`. Both active
    scripts return fixed examples. The application never runs a diagnostic
    or repair against any database.
-4. Upload the JSON. View the free score and issue counts. Each simulated
-   purchase unlocks the findings and commented repair for just that report.
+4. Upload the JSON. View the free score and issue counts. Start a sandbox
+   purchase before time runs out. Server confirmation unlocks the findings
+   and commented repair for just that report.
 5. Choose **Change product** to browse again. Select any earlier report from
    **Report History**. Sign out when finished. Accounts, complete results,
    payment history and paid files remain indefinitely.
@@ -34,7 +36,8 @@ database's health or security. **Use fictional data only.**
 | Milestone 4 merged and functionally accepted | Owner verified live Brevo delivery and reconciliation. 301 distinct automated checks passed. Comprehensive independent review is deferred until after the V2 demonstration |
 | Milestone 5 merged and functionally accepted | Migration 004, all ten tables, 367 distinct automated checks and 11/11 owner browser tests confirmed. Merged in `7114413` |
 | Milestone 6 accepted by the owner | Owner applied migration 005 to development, confirmed all 13 tables and completed [manual browser acceptance](#milestone-6-manual-acceptance). 449 distinct automated checks passed |
-| Milestones 7–10 planned | Stripe test payments, dashboard, local administration and final testing |
+| Milestone 7 compatibility fix, acceptance pending | Owner applied 006. Apply 007, [recover the rejected Checkout](#recover-the-rejected-checkout) and repeat manual acceptance |
+| Milestones 8–10 planned | Dashboard, email fulfillment, local administration and final testing |
 
 The [V2 roadmap](PLANS.md) covers the full customer journey and approval
 requirements. V2 will remain local.
@@ -48,13 +51,14 @@ requirements. V2 will remain local.
   a migrated development database. Integration tests require their own database.
 - The existing unittest cases also run under pytest.
 - The server and owner utility use standard-library HTTPS for Brevo.
-  Authentication uses Python's secrets, hmac and hashlib modules. Milestone 6
-  adds no dependencies, settings or environment variables. Node.js 22 runs
-  the standalone frontend tests.
+  Authentication uses Python's secrets, hmac and hashlib modules.
+- The [official Stripe Python SDK](https://pypi.org/project/stripe/16.1.0/)
+  is pinned at 16.1.0 with its matching API version `2026-10-28.endive`.
+  Stripe CLI 1.57.0 forwards v1 snapshot events. Node.js 22 runs the frontend tests.
 
 ## Project Structure
 
-This working tree includes local Milestone 6 files. The virtual environment,
+This working tree includes local Milestone 7 files. The virtual environment,
 Git metadata and generated caches are omitted.
 
 ```text
@@ -68,7 +72,12 @@ paywall-demo/
 │   ├── 002_integrity_constraints.sql
 │   ├── 003_email_infrastructure.sql
 │   ├── 004_customer_auth.sql
-│   └── 005_diagnostic_catalog.sql
+│   ├── 005_diagnostic_catalog.sql
+│   ├── 006_stripe_checkout.sql
+│   └── 007_checkout_rejections.sql
+├── recover_checkout.py   (owner-only recording of a verified pre-007 rejection)
+├── payments.py           (reservations, event ledger and reconciliation)
+├── stripe_provider.py    (sandbox SDK, request terms and signature checks)
 ├── catalog.py            (catalog queries, draft storage and publication)
 ├── authentication.py     (challenges, rate limits, verification and transfer)
 ├── email_config.py       (settings and single-address validation)
@@ -100,6 +109,9 @@ paywall-demo/
 │   ├── conftest.py
 │   ├── test_guard.py
 │   ├── test_migrations.py
+│   ├── fake_stripe.py
+│   ├── test_stripe_provider.py
+│   ├── test_payments.py
 │   ├── test_email.py
 │   ├── test_brevo.py
 │   ├── test_email_service.py
@@ -194,8 +206,9 @@ block new code requests without returning private settings to the browser.
 |---|---|
 | DATABASE_URL | Development database `paywall_demo` used by `database.get_connection()` |
 | DATABASE_URL_TEST | Isolated database `paywall_demo_test` for PostgreSQL integration tests |
-| STRIPE_SECRET_KEY | Reserved for Milestone 7 |
-| STRIPE_WEBHOOK_SECRET | Reserved for Milestone 7 |
+| STRIPE_SECRET_KEY | Required sandbox API credential for server-side calls |
+| STRIPE_PUBLISHABLE_KEY | Optional sandbox key, validated when present. Hosted Checkout needs no browser SDK |
+| STRIPE_WEBHOOK_SECRET | Required local Stripe CLI signing secret |
 | BREVO_API_KEY | Standard Brevo REST key for sending and looking up events |
 | SENDER_EMAIL | Verified transactional sender |
 | ADMIN_EMAIL | Recipient of the explicit owner infrastructure test only |
@@ -250,8 +263,9 @@ unsafe test setting stops integration tests. There is no development fallback.
 ### 4. Apply the reviewed migrations explicitly
 
 A fresh database receives `001_core.sql`, `002_integrity_constraints.sql`,
-`003_email_infrastructure.sql`, `004_customer_auth.sql` and
-`005_diagnostic_catalog.sql` in one transaction. The runner checks the
+`003_email_infrastructure.sql`, `004_customer_auth.sql`,
+`005_diagnostic_catalog.sql`, `006_stripe_checkout.sql` and
+`007_checkout_rejections.sql` in one transaction. The runner checks the
 entire applied prefix and applies only the missing versions in order.
 Migration 002 requires a diagnostic code with a non-whitespace character.
 A report's payment cannot precede report creation. An attempt's completion
@@ -259,12 +273,12 @@ cannot precede attempt creation. Equal timestamps are valid.
 
 Migration 003 adds two email tables, indexes and deferred consistency
 checks. It leaves guest, report, file and payment data and migrations 001
-and 002 untouched. The server and email store require all five versions,
+and 002 untouched. The server and email store require all seven versions,
 their tables and enabled consistency triggers. If existing rows violate a new
 constraint, the upgrade rolls back. Preserve the data and ledger and have
 the owner and architect review the conflicting records before retrying.
 
-**The owner has applied 001–005 to development.** Migration 004 adds
+**The owner has applied 001–006 to development.** Migration 004 adds
 `customers`, `customer_sessions` and
 `verification_challenges`, plus indexes and foreign keys. It makes
 `reports.guest_session_id` nullable and adds `customer_id`, `original_guest_id`
@@ -284,11 +298,25 @@ code or version pairs abort the upgrade for review. No report JSON, files,
 IDs, deadlines, file states, ownership, guest provenance, payments or access
 rights are rewritten. The SQL and normalized checksums of 001–004 are unchanged.
 
+**Migration 006** extends `payment_attempts` and adds `payment_events`
+for a total of 14 tables including the migration ledger. It preserves
+the report and customer rows, frozen prices, legacy payments, file state
+and checksums of 001–005. Only a Stripe attempt initiated before the deadline
+can confirm late. Foreign keys, unique indexes and deferred guards protect
+ownership, price, one pending Stripe attempt and one success per report.
+The application requires both new reservation triggers at startup.
+
+**Migration 007** adds a creation call counter and an optional Stripe
+rejection request ID. It permits a pending attempt to fail with
+`stripe_rejected` only when unbound and without payment or reconciliation
+evidence. Existing attempts retain a null counter. No data is rewritten
+and the table count remains 14. The 006 migration stays unchanged.
+
 For a new installation or a reviewed upgrade, only the owner runs the
 development command. Stop the local server and email commands, verify the
 development setting privately and preserve a matched database and file
 backup. Keep the reviewed versioned SQL files in place. Run from the project
-root. A database at 004 receives one migration.
+root. A database at 006 receives one migration.
 An up-to-date database receives zero. This command sends no email.
 
 ```powershell
@@ -296,7 +324,7 @@ An up-to-date database receives zero. This command sends no email.
 ```
 
 Expect `Verified development database. Applied 1 migration(s).` when upgrading
-from 004. The development command targets the public schema. For automated
+from 006. The development command targets the public schema. For automated
 testing, run pytest. It uses only random, disposable schemas on the verified
 test connection. No manual test migration is needed.
 
@@ -312,8 +340,11 @@ dropped during commit, rerun the same target command to check the ledger and
 apply only missing work. For an already committed faulty change, keep the
 application stopped, preserve a matched database and file backup, and prepare
 a reviewed forward migration. Destructive development rollback or restoration
-requires separate owner approval. Code that knows only 004 rejects the 005
-ledger. Keep the email history and operation IDs intact. An older backup can
+requires separate owner approval. Code that knows only 006 rejects the 007
+ledger. Preserve Stripe references, idempotency keys and reservations. A local
+rollback cannot undo provider activity. Reconcile open or paid Sessions with
+the sandbox before resuming purchases or cleanup from a restored backup.
+Keep the email history and operation IDs intact. An older backup can
 omit emails already accepted externally. Reconcile with Brevo before allowing
 any further submission after restoration. Never start the old destructive server on
 retained storage. The following test rehearses rollback of a committed schema
@@ -369,7 +400,7 @@ This example matches the repository defaults.
 
 | Section | Behavior |
 | --- | --- |
-| Reports | Unpaid file duration in whole seconds, 1 to 2,147,483,647. The deadline is fixed at acceptance. Changes affect new reports only |
+| Reports | Window to start payment in whole seconds, 1 to 2,147,483,647. Fixed at upload. A pending Stripe attempt protects both files past the deadline |
 | Uploads | Positive whole MiB up to 1024. Keep the 5 MiB default for local use because processing uses memory |
 | Diagnostics | Fragmentation thresholds and deductions are integers from 0 through 100. Critical must exceed warning. Security deductions live in the published version |
 | Server | IPv4 loopback only, port 1–65535. Keep the same hostname when returning with a cookie |
@@ -394,9 +425,151 @@ numeric fields fail validation. Keep API credentials and addresses out of JSON.
 Open [the local demo](http://127.0.0.1:8000). Stop with Ctrl+C. Startup verifies
 development identity, migration history, required tables and consistency
 triggers before opening storage. It reconciles a bounded batch of interrupted
-operations, resumes authorized cleanup, starts the worker and serves HTTP.
+operations, resumes authorized cleanup, starts separate file and payment
+workers and serves HTTP.
 An unavailable database or unsupported migration version stops startup.
 Startup never applies migrations and never sweeps the storage directories.
+
+## Milestone 7 owner acceptance
+
+**Pending owner and architect review.** Only the owner should perform these
+steps. Use a trusted private Windows session, test data, a sandbox account
+and a verified mailbox you control. Verification requests can send real
+Brevo email. No real cards, public webhook tunnels or live Stripe mode.
+
+### Server and migration
+
+Stop the local server and email tools. Back up the development database and
+its matching private files. Run in PowerShell from the repository root.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe migrate.py --target development
+```
+
+With 001–006 already applied, expect one new migration. Stop on any
+identity, checksum or migration error and use [migration recovery](#4-apply-the-reviewed-migrations-explicitly).
+After migration, follow the recovery procedure below if the obsolete
+request failed during acceptance. Then start the server in this window.
+
+```powershell
+.\.venv\Scripts\python.exe server.py
+```
+
+### Recover the rejected Checkout
+
+Keep the server stopped. This procedure is only for the original pre-007
+creation failure. It records a rejection locally and makes no Stripe calls.
+
+1. In the correct Stripe sandbox's request logs, find the original
+   `POST /v1/checkout/sessions` HTTP 400 for the obsolete
+   `payment_method_types` field. Verify the report, creation time and
+   idempotency key against the request's `client_reference_id`. Review **all**
+   requests for that key, including replays. Confirm every call was rejected
+   and no Checkout Session or payment exists. An empty search or timeout
+   alone is insufficient. If evidence is incomplete, leave the attempt
+   protected and review with the architect.
+2. After the original 32-minute reservation window has elapsed and 007 is
+   applied, run the following owner command from the repository root.
+
+   ```powershell
+   .\.venv\Scripts\python.exe recover_checkout.py
+   ```
+
+3. Enter the original `client_reference_id` UUID and Stripe request ID
+   privately at the prompts. Type `REJECTED` only after the checks above.
+   The utility relies on your provider verification. It checks the development
+   database and migration history and locks the report. It refuses new-format,
+   linked, paid, event-linked, already terminal or still in-window
+   attempts. Expect `Recorded rejected attempt.` once. A repeat makes no
+   change. Never clear identifiers, force a status or delete files by hand.
+4. Restart the server and listener. The original unpaid deadline still
+   applies. Overdue files become eligible for ordinary cleanup and the free
+   preview stays in history. Upload a fresh matching sample and click
+   **Purchase Repair** within 60 seconds. Confirm one new Checkout in Stripe
+   with a fresh key, then complete the [browser checklist](#browser-checklist).
+
+### Sandbox listener and private signing check
+
+Open a second PowerShell window in the repository root. Use the same sandbox
+for the CLI and server. If needed, use `stripe login` privately and confirm
+the sandbox in the browser. See the [Stripe CLI guide](https://docs.stripe.com/cli).
+If PowerShell cannot find the installed WinGet CLI, this optional command
+adds its directory only for the current window.
+
+```powershell
+$env:Path = "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\Stripe.StripeCli_Microsoft.Winget.Source_8wekyb3d8bbwe;$env:Path"
+```
+
+Run the complete pipeline below. It compares the CLI secret to the effective
+server setting in memory. Never run the secret-printing command on its own.
+Continue only after `Sandbox configuration matches`. This checks format and
+signing configuration. The browser test verifies actual account access.
+
+```powershell
+stripe version
+stripe listen --print-secret 2>$null | .\.venv\Scripts\python.exe -c "import sys, os, hmac, stripe_provider; from server import CONFIG; s=sys.stdin.buffer.read().strip(); ok=bool(s) and stripe_provider.configured(CONFIG['server']) is not None and hmac.compare_digest(s,os.environ['STRIPE_WEBHOOK_SECRET'].encode()); print('Sandbox configuration matches' if ok else 'STOP - check CLI and private settings'); sys.exit(0 if ok else 1)"
+```
+
+The CLI normally prints the signing secret on startup. Keep the following
+output filter attached. It shows readiness and HTTP status codes only.
+Keep the listener running until all browser checks finish. Stop with Ctrl+C.
+
+```powershell
+stripe listen --events checkout.session.completed,checkout.session.expired,checkout.session.async_payment_succeeded,checkout.session.async_payment_failed,payment_intent.payment_failed --forward-to http://127.0.0.1:8000/api/stripe/webhook 2>&1 | ForEach-Object {
+    if ("$_" -match 'Ready!') { Write-Output 'Stripe listener ready' }
+    elseif ("$_" -match '\[(\d{3})\]') { Write-Output "Webhook HTTP $($Matches[1])" }
+    elseif ("$_" -match 'error|failed to') { Write-Output 'Check CLI connection and local server privately' }
+}
+```
+
+**Unresolved credential risk.** The owner rotated the previously exposed API,
+email, database and application secrets. The local CLI signing secret could
+not be rotated independently. Treat it as potentially exposed. Matching it
+does not resolve the incident. Keep the listener and app strictly local,
+protect all output, and resolve rotation with Stripe before broader use.
+The server independently retrieves Stripe state before granting access or
+releasing files. Invalid sandbox configuration disables payments. No
+simulation fallback exists. Leave SDK logging off.
+
+### Browser checklist
+
+Open [the local demo](http://127.0.0.1:8000) using this exact host throughout.
+Use only [Stripe's test cards](https://docs.stripe.com/testing) in hosted
+sandbox Checkout. Enter any future expiry, any three-digit CVC and fictional
+billing details as required. Each purchase is for one report.
+
+1. Select a product, verify your email, download its free script and upload
+   the matching sample. Check the free score, denied private results and
+   hidden repair download. Note the displayed price and report ID.
+2. Click **Purchase Repair** before the countdown ends. Try a double-click.
+   Check one hosted card Checkout and the saved USD amount, normally USD 50.00.
+   Leave it open past the original 60 seconds. In a second tab, find the
+   locked, protected report in history. **Resume Checkout** should return
+   to the same Session.
+3. Use **4242 4242 4242 4242** for success. Check the return to the original
+   report and a successful webhook HTTP response. Pending may be brief.
+   Only after confirmation, open **View Private Results**, download the
+   commented SQL and check the report and version. A different unpaid report
+   must stay locked. Confirm one successful payment for this report in the
+   sandbox Dashboard, even after refreshing.
+4. Upload a second sample. Use **4000 0000 0000 0002** for a generic decline.
+   Verify the report stays locked. Retry with the success card in the same
+   Checkout and verify the purchase.
+5. Start a new Checkout and use Stripe's back link. Expect cancellation
+   once Stripe confirms expiry. Retry only if the original window is open.
+   After the deadline, the unpaid preview stays visible and files are removed.
+   Also let an untouched report expire without starting Checkout.
+6. Restart the server with another Checkout pending. Resume it from history.
+   Check prior Stripe purchases and, where available, an earlier **Legacy
+   simulation**. Reopen findings and download each paid repair. Verify that
+   signing in as a different customer gives separate history.
+
+If a webhook fails, check the listener, sandbox, configured port and private
+signing check. The recovery worker can confirm payment independently, so an
+unlocked report alone does not prove the listener works. Avoid a second
+purchase while the original outcome is uncertain. Record results without
+credentials, Checkout links, codes or private provider identifiers.
 
 ## Owner acceptance record
 
@@ -432,7 +605,10 @@ Independent source-code review is deferred until after the V2 demonstration.
 With no product selected, the diagnostic file status can show `Checking...`.
 This minor display issue can be addressed during Milestone 8 dashboard work.
 
-### Checklist for repeat testing
+### Milestone 6 regression checklist
+
+This records the earlier simulated flow. For current purchase steps follow
+[Milestone 7 owner acceptance](#milestone-7-owner-acceptance).
 
 Use the same browser profile
 and hostname for returning access. The **Send verification code**
@@ -553,14 +729,16 @@ and any revoked guest cookie. A new customer token uses 32 independent
 random bytes. Only its SHA-256 digest is stored. The cookie's Max-Age is the
 absolute lifetime. The server enforces the earlier idle deadline and never
 extends access beyond the absolute deadline. Successful diagnostic downloads,
-uploads, selections, explicit findings requests, repair downloads and first
-purchases renew inactivity. Page loads, status polls, automatic results, reset
-and failed actions do not. Logout revokes the presented session and clears
+uploads, selections, explicit findings requests, repair downloads and new
+Checkout reservations renew inactivity. A reservation commits before provider
+I/O. Page loads, status polls, automatic results, reset, cancellation, webhooks
+and reconciliation never renew access. Logout revokes the presented session and clears
 the cookie. The page clears private state on logout, authentication loss or
 account change. No browser storage API holds credentials or codes.
 
-Browser and database traffic stays on loopback. The server checks the Host name and port and
-rejects foreign origins and cross-site fetches. Browser POSTs must supply the
+The application and database listen on loopback. Hosted Checkout opens at Stripe.
+The server checks the Host name and port and rejects cross-site API requests.
+Browser POSTs must supply the
 matching HTTP Origin and the `X-Demo-Action` header with value `explicit`.
 The page sends these requests through same-origin fetch. API responses and
 downloads use no-store. No static route serves private storage.
@@ -578,7 +756,10 @@ downloads use no-store. No static route serves private storage.
 | POST /api/upload | Submit the selected version's UTF-8 JSON with a positive Content-Length and application/json content type |
 | GET /api/reports/{id} | Read the free preview |
 | POST /api/reports/{id}/select | Select an owned report explicitly |
-| POST /api/reports/{id}/pay | Make a simulated purchase with no client payment fields |
+| POST /api/reports/{id}/checkout | Begin or resume one Stripe Checkout. Requires an Idempotency-Key and empty body |
+| POST /api/reports/{id}/cancel | Request expiry for the owned report and original attempt key |
+| GET /checkout-return | Serve only the static page on return from Stripe. No customer action or access grant |
+| POST /api/stripe/webhook | Signed v1 snapshot events. No browser authentication, Origin or action header required |
 | GET or POST /api/reports/{id}/results | Read paid results automatically or explicitly, respectively |
 | POST /api/reports/{id}/download | Retrieve the verified paid repair |
 | POST /api/reset | Clear the page's report selection and pending file. No saved data changes |
@@ -593,11 +774,13 @@ v1 report replay exception below never creates a report. Unknown, inactive,
 draft and superseded choices return 409 for new work. An unavailable or
 damaged artifact returns 503. Neither case falls back to another script.
 
-Only the public selection is kept in the URL fragment (for example
-`#security-v1`). A reload restores it only if still listed. The page reads
+The catalog selection uses the URL fragment (for example `#security-v1`).
+A reload restores it only if still listed. Checkout uses a separate temporary
+fragment for the outcome, report UUID and, on cancellation, original request
+key. The page clears that fragment and reads authenticated history. The page reads
 the catalog at entry and when changing products. The server checks again
 on every new operation. If pricing changes while a page is open, check
-the report's own price on the unlock button before confirming. Selection
+the report's own price on the purchase button before confirming. Selection
 never restricts access to a different report in the customer's history.
 
 Report IDs and upload and purchase `Idempotency-Key` values are canonical
@@ -628,18 +811,17 @@ file records and deadline and can resume interrupted publication. It runs
 current validation and scoring only for new operations. A mismatched customer
 or different content cannot claim the old report.
 
-A purchase retry for the same owned report and key returns the original
-success or controlled failure without creating or changing an attempt.
-Even after a later success, a failed key still returns its original failure.
-A fresh purchase key remains subject to all eligibility checks. A key used
-for another report cannot authorize or disclose that report.
+Checkout retries for an open reservation reuse its Stripe Session, even across
+tabs with different request keys. Failed and terminal request keys cannot
+start another payment. A fresh key must pass all eligibility checks. A key
+used for another report cannot authorize or disclose that report.
 
 ### Catalog and published versions
 
 - `diagnostic_categories` holds stable codes, display names, descriptions,
   display order and availability. `diagnostic_products` links each stable
   product code to a category, description, display name, positive price
-  in integer minor units, currency and availability. Simulated purchases
+  in integer minor units, currency and availability. Stripe purchases
   support USD only. No currency conversion is performed.
 - `diagnostic_script_versions` uses the product code and positive version
   number as its key. It stores an artifact name and SHA-256, an allowlisted
@@ -744,8 +926,8 @@ headers and comment every proposed command.
   The database holds no extra archive of raw upload bytes.
 - `report_files` keeps exactly one upload and one repair per report. It stores
   server-generated UUID keys, sizes, SHA-256 digests and per-file state.
-- `payment_attempts` supports pending, succeeded, failed and cancelled states.
-  The only provider is simulated. Each attempt uses the original report
+- `payment_attempts` supports pending, succeeded, failed, cancelled and expired
+  states. New attempts use Stripe. Each attempt uses the original report
   price. A composite foreign key enforces the amount and currency for the
   specific report. Completed attempts cannot be rewritten or deleted.
   A partial unique index permits one success per report. Deferred checks
@@ -756,8 +938,9 @@ headers and comment every proposed command.
 Keep all reports, results, ownership, file metadata and payment history
 indefinitely. A purchase keeps both physical files indefinitely. An unpaid
 report retains its preview after file expiry. The server continues to enforce
-the paywall after expiry. To purchase when time is up, cleanup has begun or
-required files are unavailable, submit a new output. The server never
+the paywall after expiry. Resume a pending Checkout from history. With no
+reservation, an expired window, cleanup claim or unavailable files prevent
+a new purchase. Submit new diagnostic output for a new report. The server never
 regenerates expired files.
 
 Files are staged as private `.part` files in their destination folders.
@@ -773,7 +956,8 @@ owned report and its files. Maintenance starts with the report lock. Payment
 checks the fresh time after locking and again after verifying both files.
 Successful payment and the paid timestamp commit together. Cleanup checks
 the same report, commits irreversible authorization for an overdue unpaid
-report, then rechecks each file under lock before deletion. Missing files
+report without a reservation, then rechecks payment, reservation and each
+file under lock before deletion. Missing files
 after authorization count as removed. The worker checks for due work every
 second in bounded batches. File errors are recorded separately with retry
 delays from 2 to 60 seconds. A locked Windows file may remain until retry.
@@ -784,10 +968,106 @@ Restore only a verified matching file from a trusted backup. Paid results
 remain accessible from PostgreSQL. The inspector shows lifecycle states,
 never private paths, storage keys or credential fragments.
 
+### Stripe Checkout and payment lifecycle
+
+[Hosted Checkout](https://docs.stripe.com/api/checkout/sessions/create)
+uses one card payment with quantity one and inline price data. The
+`allowed_payment_method_types` filter includes only `card`. Cards must be
+eligible and enabled in the sandbox. The browser
+sends no purchase fields. The server uses the report's immutable product name,
+price and currency, the customer's verified email, and internal correlation
+IDs. The USD card range is [50 to 99,999,999 minor units](https://docs.stripe.com/currencies).
+Adaptive pricing is off. There is no cart, subscription, coupon, browser
+payment SDK or manual Dashboard price setup. The return origin comes from
+the validated loopback host and port in `config.json`. Restart after changing
+settings. Keep the original origin available until all Checkouts finish.
+
+| State | Customer access and file policy |
+| --- | --- |
+| Unpaid | Preview only. Start before `reports.unpaid_expiry_seconds` elapses, normally 60 seconds. Both original files must pass integrity checks |
+| Failed eligibility | No Checkout. An expired deadline or irreversible cleanup claim blocks a new purchase. A repaired file can qualify before the original deadline with a fresh key |
+| Creating or open | One committed pending attempt protects both files. The Session expiry is fixed at reservation time plus 32 minutes to allow for Stripe's 30-minute minimum. Resume the same open Session from history |
+| Processing, cancelling or uncertain | Private access stays locked. Keep both files through timeouts, closure of the browser and restarts. A completed but unpaid Session remains pending |
+| Cancelled or expired | Release the reservation only after retrieving an expired, unpaid Session. Normal cleanup uses the unchanged original deadline |
+| Succeeded | Record the confirmation time on the payment and report in one transaction. Keep both files permanently. Report any missing or invalid file without reversing the purchase |
+
+**Reservation and recovery.** A client UUID identifies the request. A separate
+server UUID provides the [Stripe idempotency key](https://docs.stripe.com/api/idempotent_requests).
+The server locks the owned report and checks publication, time, file integrity,
+payment and cleanup. It commits the pending attempt and fixed expiry before
+network I/O. No database transaction spans a Stripe request. After creation
+the server binds the provider ID and independently
+[retrieves the Session](https://docs.stripe.com/api/checkout/sessions/retrieve).
+A declined card can be retried in the same open Checkout. A cancellation
+return requests [expiry](https://docs.stripe.com/api/checkout/sessions/expire)
+for the matching attempt through a same-origin authenticated POST. A fresh
+retrieval resolves the race between cancellation and payment.
+
+The SDK uses 3-second connect and 5-second read timeouts. Total request time can exceed either
+timeout. The SDK performs no hidden retries.
+A dedicated worker checks up to four due attempts per pass, waiting five
+seconds between passes. New reservations are due after 20 seconds if
+interrupted. Open Sessions are normally checked every minute. Processing
+or cancellation is checked after 10 seconds. Provider failures back off
+from 10 seconds to five minutes. Browser polls query PostgreSQL only.
+
+For new attempts the server commits a call count before each create request.
+A first-call Stripe invalid-request 400, authentication 401 or permission 403
+ends an unbound attempt unless Stripe indicates retry or a key conflict.
+After a possible earlier submission, only a provider-confirmed replay of a
+definitive rejection can close it automatically. Timeouts, conflicts,
+rate limits, server errors and ambiguous responses preserve protection.
+An ordinary validation failure after a timeout cannot disprove a prior
+success. Terminal rejection stops retries. A new purchase requires a new
+key and the original eligibility checks. See [Stripe's retry guidance](https://docs.stripe.com/error-low-level).
+Server warnings include the operation, HTTP status, SDK exception class,
+recognized parameter and validated request ID where available. Messages,
+payloads, keys, signatures and customer data are excluded.
+
+An interrupted post-007 creation replays the same parameters and key while more
+than 30 minutes of the frozen Session lifetime remain. Pre-007 unbound
+attempts always use lookup only to avoid changing a request under its
+original key. Later recovery
+looks for one matching Session in the original creation window, on a single
+page of up to 100 Sessions. It never issues a fresh creation for an old
+uncertain attempt. An ambiguous or missing match, inaccessible account,
+unresolved processing state or repeated provider error can protect files
+indefinitely. Review these cases privately in the sandbox with the architect.
+Leave the reservation, identifiers and files intact. Do not force payment
+or cleanup by editing database rows.
+
+**Events and confirmation.** The exact `POST /api/stripe/webhook` route
+checks local Host, a single signature header and the original JSON bytes
+(up to 256 KiB) with the [official webhook verifier](https://docs.stripe.com/webhooks)
+and its 300-second tolerance. Keep the Windows clock synchronized.
+The listener forwards the five [snapshot event types](https://docs.stripe.com/api/events/types)
+listed in the command above. Malformed, invalidly signed or live events
+are rejected. Unrelated valid events and processed duplicates receive a
+successful acknowledgement. Temporary failures return HTTP 503 for retry.
+
+The ledger stores the event ID, type, provider, object ID, linked attempt
+where known, receipt and processing times, status and limited reason.
+It stores no raw event, signature or card details. A failed PaymentIntent
+can point to a candidate attempt, but the retrieved Session must confirm
+the association. The server follows [Stripe's fulfillment pattern](https://docs.stripe.com/checkout/fulfillment).
+It checks the stored Session ID, mode, test flag, attempt, report, customer,
+amount, currency, reference, expiry and PaymentIntent. Only a complete and
+paid Session with a matching payment identity can authorize access. The
+report lock and one-success index serialize concurrent confirmations.
+Interrupted event processing can finish on redelivery or reconciliation.
+Stale events cannot undo success. Return fragments never authorize access,
+payment or cleanup.
+
+**Earlier purchases.** Existing simulated payments appear as **Legacy
+simulation**. They keep the original findings, repair access, provider,
+timestamps and payment history. No Stripe identifiers are fabricated.
+The previous `/pay` action returns 404. The API inspector omits the hosted
+Checkout URL and provider credentials. Treat the actual hosted link as private.
+
 ## Transactional email
 
 The server uses Brevo for explicit verification requests. Report polling,
-customer history, logout, cleanup and simulated purchases never send mail.
+customer history, logout, cleanup and Stripe purchases never send application mail.
 The owner utility operates independently of the web server and cleanup.
 Local Windows access to the project, environment and database defines the
 operator boundary. No administrator interface is included.
@@ -995,6 +1275,64 @@ node --test tests/test_frontend.js
 git diff --check
 ```
 
+### Milestone 7 verification record
+
+After the compatibility fix, **510 pytest and 22 Node cases passed**
+for **532 distinct checks**, including the 16 overlapping unittest cases.
+No failures or skips. Tests exercised the actual serialized card filter,
+the pinned SDK field contract, migration from 006, sanitized diagnostics,
+cached rejection, ambiguous creation, key replacement, duplicate prevention
+and guarded recovery. All provider interactions were mocked. The owner
+confirmed sandbox authentication and connectivity separately. The new
+Checkout request still awaits browser acceptance.
+
+The clean baseline at `c3b5841` passed 433 pytest cases and 16 Node cases
+(449 distinct). The original Milestone 7 Windows run passed **504 pytest and 22 Node
+cases**, giving **526 distinct checks**, 77 more than the baseline. All
+16 unittest cases passed separately and are already included in pytest.
+There were no failures or skips. The commands above are the full regression
+commands. Dependency consistency also passed with
+`.\.venv\Scripts\python.exe -m pip check`.
+
+Focused runs included the following commands.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -v tests/test_migrations.py tests/test_lifecycle.py::test_live_database_clock -x
+.\.venv\Scripts\python.exe -m pytest -v tests/test_reports.py tests/test_concurrency.py tests/test_lifecycle.py tests/test_catalog.py tests/test_http.py tests/test_transfer.py -x
+.\.venv\Scripts\python.exe -m pytest -v tests/test_stripe_provider.py -x
+.\.venv\Scripts\python.exe -m pytest -v tests/test_payments.py -x
+.\.venv\Scripts\python.exe -m pytest -v tests/test_payments.py -k http -x
+.\.venv\Scripts\python.exe -m pytest -v tests/test_payments.py -k "out_of_range or worker or unlinked or unknown_expired or loss_during or lost_create or duplicate or http_retry" -x
+.\.venv\Scripts\python.exe -m pytest -v tests/test_payments.py -k "without_redelivery or expire_reply_lost" -x
+```
+
+- PostgreSQL checks used only `DATABASE_URL_TEST` and verified
+  `paywall_demo_test`, both database identities and loopback before schema
+  operations. Tests used random disposable schemas and temporary report
+  storage. They covered fresh installation, upgrade, rollback, migration
+  replay, ownership, immutable snapshots, legacy payments and cleanup races.
+- The real SDK encoded requests against a mock transport and verified
+  synthetic signatures over original bytes. Integration tests replaced
+  provider calls and blocked outbound HTTPS. Cases include ambiguous
+  commits, lost replies, restart without redelivery, simultaneous requests,
+  mismatches, declines, cancellation, expiry and missing paid files.
+- Node executed the page script in a simulated DOM. Loopback HTTP tests used
+  real handlers. The offline settings check confirmed format only. CLI
+  version and listener flags were checked locally. Actual CLI signing
+  agreement, provider connectivity, hosted browser behavior and Dashboard
+  outcomes await owner testing. No development migration, real email or
+  Stripe transaction was performed during verification.
+
+### Milestone 7 change inventory
+
+| Area | Files |
+| --- | --- |
+| New application files | `migrations/006_stripe_checkout.sql`, `migrations/007_checkout_rejections.sql`, `payments.py`, `stripe_provider.py`, `recover_checkout.py` |
+| Updated application files | `migrate.py`, `lifecycle.py`, `reports.py`, `server.py`, `public/index.html`, `requirements.txt`, `.env.example` |
+| New in `tests/` | `fake_stripe.py`, `test_payments.py`, `test_stripe_provider.py` |
+| Updated in `tests/` | `conftest.py`, `test_catalog.py`, `test_concurrency.py`, `test_frontend.js`, `test_http.py`, `test_lifecycle.py`, `test_migrations.py`, `test_reports.py`, `test_transfer.py` |
+| Documentation | `PLANS.md`, `README_V2.md` |
+
 ### Milestone 6 verification record
 
 The Windows baseline on `7114413` passed 355 pytest cases, 16 overlapping
@@ -1065,12 +1403,11 @@ local server relies on PostgreSQL for coordination. A Brevo request occupies
 its request thread through bounded retries. Interrupted sends have no durable
 body or background resend. Challenge and session metadata currently remain
 in PostgreSQL. Review retention and production abuse controls before deployment.
-Late payment confirmation after cleanup remains a Milestone 7 decision.
 
 ### Other planned work
 
-Stripe Checkout in test mode requires account setup and owner confirmation
-before Milestone 7. The customer dashboard and local administration are
+Refund and dispute access changes require separate owner policy and
+authorization. The customer dashboard and local administration are
 planned. Milestone 8 will use Brevo for purchase receipts, verified
 customer script delivery and administrator notifications with the purchased
 script. The development inspector stays visible until Milestone 9 adds local
@@ -1080,7 +1417,7 @@ view management. See [PLANS.md](PLANS.md) for scope.
 
 The owner manages milestone branches through GitHub Desktop, integrating
 reviewed milestones into `development/v2` and eventually `main`. The implementation
-branch is `milestone/06-diagnostic-products`. Codex may inspect Git state only.
+branch is `milestone/07-stripe-payments`. Codex may inspect Git state only.
 
 Follow [AGENTS.md](AGENTS.md). Inspect existing work, obtain approval for
 the milestone, make focused changes, run the regression suite, update this

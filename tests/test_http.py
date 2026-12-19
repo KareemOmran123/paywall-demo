@@ -13,6 +13,7 @@ import pytest
 import catalog
 from reports import Reports
 from server import LocalServer
+from fake_stripe import confirm
 from sessions import RequestError
 
 
@@ -140,17 +141,21 @@ def test_verified_flow_and_restart(app, sample, clock):
                 assert private not in json.dumps(locked)
         clock.advance(2)
         key = {"Idempotency-Key": str(uuid4())}
-        client.post(first + "/pay", 400, headers=key, body=b'{"amount":0,"success":true}')
+        client.post(first + "/checkout", 400, headers=key, body=b'{"amount":0,"success":true}')
         assert not client.request(first)["paid"]
-        confirmed = client.post(first + "/pay", headers=key)
+        confirmed = client.post(first + "/checkout", headers=key)
         assert session_time(app)[0] == clock.value
-        assert client.post(first + "/pay", headers=key) == confirmed
+        assert client.post(first + "/checkout", headers=key) == confirmed
+        assert confirmed["url"].startswith("https://checkout.stripe.com/")
+        client.post(first + "/results", 403)
+        confirm(app, first)
+        client.post(first + "/checkout", 409, headers=key)
         assert "seconds_remaining" not in client.request(first)
         assert client.post(first + "/results")["issues"]
         assert b"-- ALTER INDEX" in client.post(first + "/download")
         second = client.upload(sample)
         assert first != second
-        client.post(second + "/pay", 409, headers=key)
+        client.post(second + "/checkout", 409, headers=key)
         client.post("/api/reset")
         assert len(client.request("/api/status")["reports"]) == 2
         for path in (first, second):
@@ -159,7 +164,7 @@ def test_verified_flow_and_restart(app, sample, clock):
         other = Client(client.port)
         other.sign_in()
         assert not other.request("/api/status")["reports"]
-        for action in ["select", "results", "download", "pay"]:
+        for action in ["select", "results", "download", "checkout"]:
             other.post(first + "/" + action, 404, headers={"Idempotency-Key": str(uuid4())})
         other.request(first, 404)
         client.request("/api/reports/invalid", 400)
@@ -176,7 +181,7 @@ def test_verified_flow_and_restart(app, sample, clock):
         assert client.request(first + "/results")["issues"]
         assert client.request(second)["seconds_remaining"] == 0
         client.post(second + "/results", 403)
-        client.post(second + "/pay", 409, headers={"Idempotency-Key": str(uuid4())})
+        client.post(second + "/checkout", 409, headers={"Idempotency-Key": str(uuid4())})
         assert client.request(second)["files"]["repair"] == "deleted"
 
 
@@ -198,7 +203,8 @@ def test_only_explicit_success_refreshes(app, sample, clock):
         client.post(path + "/select")
         assert session_time(app)[0] == clock.value
         assert client.request(path)["seconds_remaining"] == 55
-        client.post(path + "/pay", headers={"Idempotency-Key": str(uuid4())})
+        client.post(path + "/checkout", headers={"Idempotency-Key": str(uuid4())})
+        confirm(app, path)
         after_payment = session_time(app)
         clock.advance(5)
         client.request(path + "/results")
@@ -273,7 +279,7 @@ def test_duplicate_headers_have_no_side_effects(app, sample, clock, duplicate):
         before = file_digests()
         activity = session_time(app)
         clock.advance(5)
-        for path, body in [("/api/upload", sample), (report + "/pay", b"")]:
+        for path, body in [("/api/upload", sample), (report + "/checkout", b"")]:
             error = client.post(path, 400, body=body, duplicate=duplicate,
                                 headers={"Idempotency-Key": str(uuid4())})
             assert error == {"error": "Duplicate request header."}
@@ -291,18 +297,18 @@ def test_failed_purchase_retries_and_idempotency_key_conflicts(app, sample, cloc
         first = client.upload(sample)
         key = {"Idempotency-Key": str(uuid4())}
         clock.advance(60)
-        failure = client.post(first + "/pay", 409, headers=key)
+        failure = client.post(first + "/checkout", 409, headers=key)
         app.maintenance.run_once()
-        assert client.post(first + "/pay", 409, headers=key) == failure
-        client.post(first + "/pay", 409, headers={"Idempotency-Key": str(uuid4())})
+        assert client.post(first + "/checkout", 409, headers=key) == failure
+        client.post(first + "/checkout", 409, headers={"Idempotency-Key": str(uuid4())})
         client.post(first + "/results", 403)
         client.post(first + "/download", 403)
         other = Client(client.port)
         other.sign_in()
-        other.post(first + "/pay", 404, headers=key)
+        other.post(first + "/checkout", 404, headers=key)
         for customer in (client, other):
             path = customer.upload(sample)
-            assert customer.post(path + "/pay", 409, headers=key) == {"error": "Purchase unavailable."}
+            assert customer.post(path + "/checkout", 409, headers=key) == {"error": "Purchase unavailable."}
             assert not customer.request(path)["paid"]
         with app.connect() as conn:
             attempts = conn.execute("SELECT status, failure_code FROM payment_attempts ORDER BY id").fetchall()
@@ -348,7 +354,8 @@ def test_guest_never_authorizes_and_logout_revokes(app, sample, clock):
         client.sign_in("owner@example.com")
         assert client.request("/api/status") == {"customer_id": 1001, "reports": [], "diagnostic_exists": True}
         path = client.upload(sample)
-        client.post(path + "/pay", headers={"Idempotency-Key": str(uuid4())})
+        client.post(path + "/checkout", headers={"Idempotency-Key": str(uuid4())})
+        confirm(app, path)
         original = client.cookie
         client.post("/api/auth/logout", changed=True)
         assert "customer=" not in client.cookie
@@ -359,7 +366,7 @@ def test_guest_never_authorizes_and_logout_revokes(app, sample, clock):
             client.post("/api/upload", 401, body=sample, headers={"Idempotency-Key": str(uuid4())})
             client.request(path, 401)
             client.request(path + "/results", 401)
-            for action in ("select", "results", "download", "pay"):
+            for action in ("select", "results", "download", "checkout"):
                 client.post(path + "/" + action, 401, headers={"Idempotency-Key": str(uuid4())})
         clock.advance(60)
         client.sign_in("owner@example.com")
@@ -456,8 +463,10 @@ def test_public_catalog_and_two_authenticated_products(app, clock):
                 client.post("/api/diagnostic", 409, headers=product_headers())
                 client.post("/api/upload", 409, body=body, headers=product_headers() | {"Idempotency-Key": str(uuid4())})
             key = {"Idempotency-Key": str(uuid4())}
-            client.post(path + "/pay", 400, headers=key, body=b'{"amount_minor":1,"currency":"EUR"}')
-            assert client.post(path + "/pay", headers=key)["paid"]
+            client.post(path + "/checkout", 400, headers=key, body=b'{"amount_minor":1,"currency":"EUR"}')
+            assert client.post(path + "/checkout", headers=key)["url"]
+            confirm(app, path)
+            assert client.request(path)["paid"]
             result = client.request(path + "/results")
             script = client.post(path + "/download")
             assert path.split("/")[-1].encode() in script and result["issues"]

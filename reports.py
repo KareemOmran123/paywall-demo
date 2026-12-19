@@ -14,6 +14,8 @@ from database import get_connection
 from diagnostics import analyze, repair_script
 from lifecycle import Maintenance, files, inspect_file, publish
 from migrate import require_current
+from payments import Payments, purchase_error
+import stripe_provider
 import sessions
 from sessions import RequestError, authenticated, renew
 from storage_files import LIVE, Storage
@@ -33,19 +35,45 @@ def owned_report(conn, customer, public_id, *, lock=True):
     return report
 
 
-def preview(report, states, timestamp):
+# Prefer a completed purchase over historical failures, including legacy simulation.
+PAYMENT = """
+    SELECT provider, status, processing, issue, failure_code, cancel_requested_at IS NOT NULL AS cancelling,
+           external_checkout_id IS NOT NULL AS bound, extract(epoch from checkout_expires_at) AS expires
+    FROM payment_attempts WHERE report_id = r.id
+    ORDER BY (status='succeeded') DESC, id DESC LIMIT 1
+"""
+
+
+def preview(report, states, timestamp, payment):
     paid = report["paid_at"] is not None
     result = {name: report[name] for name in (
         "health_score", "critical_issues", "warnings", "publication", "diagnostic_code",
         "diagnostic_version", "product_name", "price_minor", "currency")}
     result.update(report_id=str(report["public_id"]), created_at=report["created_at"].isoformat(),
                   paid=paid, files=states, purchasable=False)
+    provider = payment["provider"] if payment else "stripe"
+    status = payment["status"] if payment else "unpaid"
+    reserved = provider == "stripe" and status == "pending"
+    if reserved:
+        if payment["cancelling"]:
+            status = "cancelling"
+        elif payment["issue"] in ("uncertain", "mismatch"):
+            status = "uncertain"
+        elif payment["processing"] or payment["expires"] <= timestamp.timestamp():
+            status = "processing"
+        elif payment["bound"]:
+            status = "open"
+        else:
+            status = "creating"
+    result.update(provider=provider, payment_status=status, reserved=reserved,
+                  confirmed_at=report["paid_at"].isoformat() if paid else None,
+                  payment_issue=(payment["issue"] or payment["failure_code"]) if payment else None)
     if not paid:
         deadline = report["unpaid_deadline"]
         remaining = max(0, ceil((deadline - timestamp).total_seconds()))
         result.update(seconds_remaining=remaining,
                       expiry_duration_seconds=int((deadline - report["created_at"]).total_seconds()),
-                      purchasable=remaining > 0 and report["publication"] == "ready"
+                      purchasable=not reserved and remaining > 0 and report["publication"] == "ready"
                       and not report["cleanup_authorized_at"]
                       and states == {"upload": "available", "repair": "available"})
     return result
@@ -60,6 +88,7 @@ class Reports:
             require_current(conn)
         self.auth = Authentication(self)
         self.storage = Storage(target, root)
+        self.payments = Payments(self, stripe_provider.configured(config["server"]))
         self.maintenance = Maintenance(self.connect, self.storage)
 
     def connect(self):
@@ -80,16 +109,17 @@ class Reports:
         with self.connect() as conn:
             session = authenticated(conn, token)
             diagnostic = catalog.available(conn)
-            rows = conn.execute("""
+            rows = conn.execute(f"""
                 SELECT r.public_id, r.created_at, r.health_score, r.critical_issues, r.warnings,
                        r.diagnostic_code, r.diagnostic_version, r.product_name, r.price_minor, r.currency,
                        r.publication, r.paid_at, r.unpaid_deadline, r.cleanup_authorized_at,
+                       (SELECT row_to_json(p) FROM ({PAYMENT}) p) AS payment_data,
                        jsonb_object_agg(f.kind, f.state) AS states
                 FROM reports r JOIN report_files f ON f.report_id = r.id
                 WHERE r.customer_id = %s GROUP BY r.id ORDER BY r.created_at DESC, r.id DESC
             """, (session["customer_id"],)).fetchall()
             timestamp = sessions.now(conn)
-            summaries = [preview(row, row["states"], timestamp) for row in rows]
+            summaries = [preview(row, row["states"], timestamp, row["payment_data"]) for row in rows]
         return dict(customer_id=session["customer_id"], diagnostic_exists=diagnostic, reports=summaries)
 
     def summary(self, token, public_id, *, select=False):
@@ -100,7 +130,10 @@ class Reports:
                 renew(conn, session, self.config["auth"])
             states = {row["kind"]: row["state"] for row in conn.execute(
                 "SELECT kind, state FROM report_files WHERE report_id = %s", (report["id"],))}
-            return preview(report, states, sessions.now(conn))
+            payment = conn.execute(f"""
+                SELECT p.* FROM reports r CROSS JOIN LATERAL ({PAYMENT}) p WHERE r.id=%s
+            """, (report["id"],)).fetchone()
+            return preview(report, states, sessions.now(conn), payment)
 
     def upload(self, token, key, body, selection=None):
         if len(body) > self.config["uploads"]["max_size_mb"] * 1024 * 1024:
@@ -217,54 +250,37 @@ class Reports:
             raise RequestError(409, "Repair unavailable. Purchased findings remain accessible.")
         return body
 
-    def pay(self, token, public_id, key):
+    def checkout(self, token, public_id, key):
         with self.connect() as conn:
             session = authenticated(conn, token, lock=True)
             lock_operation(conn, key)
             report = owned_report(conn, session["customer_id"], public_id)
-            prior = conn.execute("""
-                SELECT report_id, status, failure_code FROM payment_attempts WHERE idempotency_key = %s
-            """, (key,)).fetchone()
-            if prior and (prior["report_id"] != report["id"] or prior["status"] not in ("succeeded", "failed")):
-                raise RequestError(409, "Purchase unavailable.")
-            if prior and prior["status"] == "failed":
-                # A later purchase with a different key cannot change this attempt.
-                failure = prior["failure_code"]
-            elif report["paid_at"]:
-                return False
-            else:
-                failure = self._purchase(conn, report, key)
-                if not failure:
-                    renew(conn, session, self.config["auth"])
-        if failure:
-            raise RequestError(409, "Purchase unavailable. Upload a new diagnostic output.")
-        return True
+            identity, created = self.payments.reserve(conn, report, key)
+            if created:
+                renew(conn, session, self.config["auth"])
+        if not identity:
+            raise purchase_error()
+        result = self.payments.reconcile(identity)
+        # Recheck access after network I/O before disclosing a hosted URL.
+        with self.connect() as conn:
+            session = authenticated(conn, token)
+            report = owned_report(conn, session["customer_id"], public_id)
+            if not conn.execute("""
+                SELECT id FROM payment_attempts WHERE id=%s AND report_id=%s
+                    AND status='pending' AND cancel_requested_at IS NULL
+            """, (identity, report["id"])).fetchone():
+                return {}
+        return result
 
-    def _purchase(self, conn, report, key):
-        failure = None
-        if report["cleanup_authorized_at"]:
-            failure = "cleanup"
-        elif sessions.now(conn) >= report["unpaid_deadline"]:
-            failure = "expired"
-        elif report["publication"] != "ready":
-            failure = "unavailable"
-        else:
-            linked = files(conn, report["id"])
-            valid = [inspect_file(conn, self.storage, file) is not None for file in linked]
-            if len(valid) != 2 or not all(valid):
-                failure = "unavailable"
-        timestamp = sessions.now(conn)
-        if not failure and timestamp >= report["unpaid_deadline"]:
-            failure = "expired"
-        conn.execute("""
-            INSERT INTO payment_attempts
-                (report_id, idempotency_key, amount_minor, currency, status, failure_code,
-                 created_at, completed_at, updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-        """, (report["id"], key, report["price_minor"], report["currency"],
-              "failed" if failure else "succeeded", failure,
-              timestamp, timestamp, timestamp))
-        if not failure:
-            conn.execute("UPDATE reports SET paid_at = %s, updated_at = %s WHERE id = %s",
-                         (timestamp, timestamp, report["id"]))
-        return failure
+    def cancel_checkout(self, token, public_id, key):
+        with self.connect() as conn:
+            session = authenticated(conn, token)
+            report = owned_report(conn, session["customer_id"], public_id)
+            row = conn.execute("""
+                UPDATE payment_attempts SET cancel_requested_at=COALESCE(cancel_requested_at,%s)
+                WHERE report_id=%s AND idempotency_key=%s AND provider='stripe' AND status='pending'
+                    AND external_checkout_id IS NOT NULL RETURNING id
+            """, (sessions.now(conn), report["id"], key)).fetchone()
+        if row:
+            self.payments.reconcile(row["id"], cancel=True)
+        return self.summary(token, public_id)

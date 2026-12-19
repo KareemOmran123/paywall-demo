@@ -21,7 +21,7 @@ function reply(status, data) {
     return {status, ok: status === 200, json: async () => data};
 }
 
-async function page(customer = 1001, pending = {}, hash = "", data = catalog) {
+async function page(customer = 1001, pending = {}, hash = "", data = catalog, landing = null) {
     const elements = Object.fromEntries([...html.matchAll(/id="([^"]+)"([^>]*)>/g)].map(
         ([, id, attributes]) => [id, {
             hidden: attributes.includes("hidden"), style: {}, textContent: "",
@@ -30,8 +30,9 @@ async function page(customer = 1001, pending = {}, hash = "", data = catalog) {
         }]
     ));
     const calls = [];
-    const reports = [];
-    const location = {hash, pathname: "/"};
+    const reports = landing?.reports || [];
+    const location = {hash, pathname: landing ? "/checkout-return" : "/",
+        assign(url) { this.redirect = url; }};
     const downloads = [];
     let issued = 0;
     const context = vm.createContext({
@@ -62,7 +63,7 @@ async function page(customer = 1001, pending = {}, hash = "", data = catalog) {
             calls.push({path, body: options.body, key: options.headers["Idempotency-Key"], headers: options.headers});
             return context.respond(path);
         },
-        respond: () => reply(200, {})
+        respond: landing?.respond || (() => reply(200, {}))
     });
     vm.runInContext(script, context);
     await new Promise(resolve => setImmediate(resolve));
@@ -88,6 +89,104 @@ test("upload outage preserves the selection and key through retry", async () => 
     assert.equal(calls[1].key, "1");
     assert.equal(elements.retry.hidden, true);
     assert.equal(elements.uploadMessage.textContent, "Report saved.");
+});
+
+
+const reportId = "12345678-1234-4321-a321-123456789012";
+const locked = {report_id: reportId, created_at: "2026-01-01", health_score: 70,
+    product_name: "Original repair", diagnostic_version: 1, price_minor: 3199, currency: "USD",
+    files: {repair: "available", upload: "available"}, purchasable: true, paid: false,
+    seconds_remaining: 12, expiry_duration_seconds: 60, provider: "stripe", payment_status: "unpaid"};
+const open = {...locked, reserved: true, purchasable: false, seconds_remaining: 0, payment_status: "open"};
+const hosted = "https://checkout.stripe.com/c/pay/fictional";
+
+test("purchase uses snapshot price, disables during request and redirects once without inspecting URL", async () => {
+    const {context, elements, reports, calls, location} = await page();
+    reports.push(locked);
+    await context.selectReport(reportId);
+    assert.equal(elements.payButton.textContent, "Purchase Repair — USD 31.99");
+    assert.equal(elements.timer.textContent, "00:12");
+    assert.match(html, /No real money/);
+    let finish;
+    context.respond = () => new Promise(resolve => { finish = resolve; });
+    const request = context.pay();
+    await context.pay();
+    assert.equal(elements.payButton.disabled, true);
+    assert.match(elements.checkoutMessage.textContent, /Opening Stripe/);
+    assert.equal(calls.filter(c => c.path.endsWith("/checkout")).length, 1);
+    assert.equal(calls.at(-1).body, undefined);
+    finish(reply(200, {url: hosted}));
+    await request;
+    assert.equal(location.redirect, hosted);
+    assert.doesNotMatch(elements.response.textContent, /fictional/);
+    assert.equal(elements.history.value, reportId);
+});
+
+test("return restores the right report, pending stays locked and backend confirmation enables download", async () => {
+    const reports = [{...locked, report_id: "newest"}, open];
+    const {context, elements, location, calls} = await page(1001, {}, "#success/" + reportId, catalog, {reports});
+    assert.equal(location.hash, "");
+    assert.equal(elements.history.value, reportId);
+    assert.match(elements.reportStatus.textContent, /pending/);
+    assert.equal(elements.access.textContent, "Denied");
+    assert.equal(elements.downloadButton.hidden, true);
+    assert.equal(elements.countdown.hidden, true);
+    assert.match(elements.payButton.textContent, /Resume/);
+    assert.equal(calls.length, 0);
+    reports[1] = {...open, payment_status: "processing"};
+    await context.poll();
+    assert.equal(elements.payButton.disabled, true);
+    reports[1] = {...open, paid: true, reserved: false, payment_status: "succeeded"};
+    await context.poll();
+    assert.equal(elements.downloadButton.hidden, false);
+    assert.equal(elements.payButton.disabled, true);
+    assert.match(elements.checkoutMessage.textContent, /confirmed/);
+    assert.equal(elements.access.textContent, "Granted");
+});
+
+test("success fragment alone cannot unlock an expired unpaid report", async () => {
+    const reports = [{...locked, seconds_remaining: 0, purchasable: false}];
+    const {elements, calls} = await page(1001, {}, "#success/" + reportId, catalog, {reports});
+    assert.match(elements.reportStatus.textContent, /expired/);
+    assert.equal(elements.downloadButton.hidden, true);
+    assert.equal(elements.payButton.disabled, true);
+    assert.equal(calls.length, 0);
+});
+
+test("cancellation sends the matching request key and observes backend eligibility", async () => {
+    const key = "abcdefab-1234-4321-b123-123456789012";
+    const {elements, calls} = await page(1001, {}, "#cancel/" + reportId + "/" + key, catalog, {
+        reports: [open], respond: () => reply(200, {...locked, payment_status: "cancelled"})
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].path, "/api/reports/" + reportId + "/cancel");
+    assert.equal(calls[0].key, key);
+    assert.match(elements.reportStatus.textContent, /cancelled/);
+    assert.equal(elements.payButton.disabled, false);
+    assert.equal(elements.countdown.hidden, false);
+});
+
+test("Stripe error keeps report selection and recovery state", async () => {
+    const reports = [open];
+    const {context, elements, location} = await page(1001, {}, "#success/" + reportId, catalog, {reports});
+    context.respond = () => {
+        reports[0] = {...open, payment_status: "uncertain"};
+        return reply(503, {error: "Stripe unavailable"});
+    };
+    await context.pay();
+    assert.match(elements.checkoutMessage.textContent, /Stripe unavailable/);
+    assert.match(elements.storageMessage.textContent, /protected/);
+    assert.equal(elements.history.value, reportId);
+    assert.equal(elements.payButton.disabled, true);
+    assert.equal(location.redirect, undefined);
+});
+
+test("legacy paid history and new purchases have distinct provider labels", async () => {
+    const reports = [{...locked, provider: "simulated", paid: true, purchasable: false}];
+    const {elements} = await page(1001, {}, "", catalog, {reports});
+    assert.match(elements.provider.textContent, /Legacy/);
+    assert.equal(elements.downloadButton.hidden, false);
+    assert.equal(elements.payButton.disabled, true);
 });
 
 test("lost acceptance reply reuses the original request and selects one report", async () => {

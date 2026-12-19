@@ -46,7 +46,7 @@ def require_current(conn):
     for table in ("guest_sessions", "reports", "report_files", "payment_attempts",
                   "email_messages", "email_delivery_attempts", "customers",
                   "customer_sessions", "verification_challenges", "diagnostic_categories",
-                  "diagnostic_products", "diagnostic_script_versions"):
+                  "diagnostic_products", "diagnostic_script_versions", "payment_events"):
         if not conn.execute("SELECT to_regclass(%s) AS name", (table,)).fetchone()["name"]:
             raise RuntimeError("Incomplete database schema.")
     guards = conn.execute("""
@@ -56,6 +56,8 @@ def require_current(conn):
             ('reports'::regclass, 'verify_contract'),
             ('reports'::regclass, 'immutable_contract'),
             ('payment_attempts'::regclass, 'immutable_payment'),
+            ('reports'::regclass, 'report_reservation'),
+            ('payment_attempts'::regclass, 'payment_reservation'),
             ('diagnostic_script_versions'::regclass, 'immutable_script'),
             ('reports'::regclass, 'report_consistency'),
             ('report_files'::regclass, 'file_consistency'),
@@ -63,7 +65,7 @@ def require_current(conn):
             ('email_messages'::regclass, 'email_consistency'),
             ('email_delivery_attempts'::regclass, 'attempt_consistency'))
     """).fetchone()
-    if guards["total"] != 10:
+    if guards["total"] != 12:
         raise RuntimeError("Database consistency checks are missing or disabled.")
 
 

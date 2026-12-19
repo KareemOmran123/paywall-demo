@@ -9,6 +9,7 @@ import pytest
 from conftest import customer_token
 from diagnostics import analyze
 from reports import Reports
+from fake_stripe import purchase
 from sessions import RequestError
 
 LIFETIME = timedelta(days=1)
@@ -27,7 +28,7 @@ def test_session_digest_and_revoke(app, token, clock):
 
 
 def test_renewal_and_exact_expiry(app, token, report, clock):
-    app.pay(token, report, uuid4())
+    purchase(app, token, report, uuid4())
     clock.advance(LIFETIME.total_seconds() - 0.001)
     assert app.history(token)["reports"][0]["paid"]
     app.summary(token, report, select=True)
@@ -47,7 +48,7 @@ def test_renewal_and_exact_expiry(app, token, report, clock):
 
 def test_snapshot_restart_and_isolation(app, token, report, sample, clock):
     expected = analyze(sample, app.config["diagnostics"], version=2)
-    app.pay(token, report, uuid4())
+    purchase(app, token, report, uuid4())
     app.config["diagnostics"]["critical_threshold"] = 95
     app.config["reports"]["unpaid_expiry_seconds"] = 120
     clock.advance(1)
@@ -65,7 +66,7 @@ def test_snapshot_restart_and_isolation(app, token, report, sample, clock):
         with pytest.raises(RequestError) as denied:
             operation()
         assert denied.value.status == 403
-    for operation in [lambda: app.pay(other, report, uuid4()),
+    for operation in [lambda: app.checkout(other, report, uuid4()),
                       lambda: app.summary(other, second, select=True),
                       lambda: app.download(other, report),
                       lambda: app.results(other, report, explicit=False),
@@ -128,7 +129,7 @@ def test_failed_payment_replay_is_stable_even_after_later_success(app, token, re
 
     def retry_failure():
         with pytest.raises(RequestError) as rejected:
-            app.pay(token, report, key)
+            app.checkout(token, report, key)
         return rejected.value.status, str(rejected.value)
 
     failure = retry_failure()
@@ -143,7 +144,7 @@ def test_failed_payment_replay_is_stable_even_after_later_success(app, token, re
         app.download(token, report)
     with pytest.raises(RequestError, match="Payment required"):
         app.results(token, report, explicit=True)
-    assert app.pay(token, report, uuid4())
+    assert purchase(app, token, report, uuid4())
     assert retry_failure() == failure
     with app.connect() as conn:
         attempts = conn.execute("SELECT * FROM payment_attempts ORDER BY id").fetchall()
@@ -192,7 +193,7 @@ def test_deferred_consistency(app, report, sql):
 @pytest.mark.parametrize("seconds", [0, 1])
 def test_payment_chronology(app, token, report, clock, seconds):
     clock.advance(seconds)
-    assert app.pay(token, report, uuid4())
+    assert purchase(app, token, report, uuid4())
     with app.connect() as conn:
         row = conn.execute("""
             SELECT r.created_at, r.paid_at, p.created_at AS attempted_at, p.completed_at

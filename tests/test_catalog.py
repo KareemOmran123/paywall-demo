@@ -11,6 +11,7 @@ import pytest
 
 import catalog
 from conftest import customer_token
+from fake_stripe import purchase
 from sessions import RequestError
 from storage_files import InvalidFile
 from test_concurrency import wait_for_blocked
@@ -143,7 +144,7 @@ def test_future_category_product_draft_publish_and_activation(app, token, sample
     assert len(app.list_catalog()["categories"]) == 2
     with pytest.raises(RequestError):
         app.upload(token, uuid4(), body, selection)
-    assert app.pay(token, report, uuid4())
+    assert purchase(app, token, report, uuid4())
     assert b"audit-demo v2" in app.download(token, report)
 
 
@@ -193,7 +194,7 @@ def test_contract_frozen_across_repricing_activation_deactivation_and_restart(ap
     assert new["product_name"] == "Updated demo" and new["price_minor"] == 8137
     assert new["health_score"] == 80 and new["diagnostic_version"] == 2
     for public_id in (newer, report):
-        assert app.pay(token, public_id, uuid4())
+        assert purchase(app, token, public_id, uuid4())
     assert app.results(token, report, explicit=True) == before["result"]
     assert b"security v1" in app.download(token, report)
     assert b"security v2" in app.download(token, newer)
@@ -221,10 +222,10 @@ def test_paid_and_expired_files_independent(app, token, sample, clock, paid_sele
            for choice, data in ((SECURITY, SECURITY_DATA), (INDEX, sample))}
     paid = ids[paid_selection]
     unpaid = ids[INDEX if paid_selection == SECURITY else SECURITY]
-    app.pay(token, paid, uuid4())
+    purchase(app, token, paid, uuid4())
     other = customer_token(app)
     for operation in [lambda: app.results(other, paid, explicit=False), lambda: app.download(other, paid),
-                      lambda: app.pay(other, unpaid, uuid4()), lambda: app.summary(other, unpaid)]:
+                      lambda: app.checkout(other, unpaid, uuid4()), lambda: app.summary(other, unpaid)]:
         with pytest.raises(RequestError) as denied:
             operation()
         assert denied.value.status == 404
@@ -234,7 +235,7 @@ def test_paid_and_expired_files_independent(app, token, sample, clock, paid_sele
     assert app.summary(token, unpaid)["files"] == {"upload": "deleted", "repair": "deleted"}
     assert app.download(token, paid)
     with pytest.raises(RequestError):
-        app.pay(token, unpaid, uuid4())
+        app.checkout(token, unpaid, uuid4())
     with app.connect() as conn:
         for row in conn.execute("SELECT f.*,r.public_id,r.result FROM report_files f JOIN reports r ON f.report_id=r.id"):
             assert row["result"]["issues"]

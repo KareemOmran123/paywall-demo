@@ -7,6 +7,7 @@ import pytest
 from conftest import customer_token, install_scripts
 from reports import Reports
 from server import CONFIG
+from fake_stripe import purchase, event
 from sessions import RequestError
 
 
@@ -31,7 +32,7 @@ def test_exact_deadline_retains_snapshot(app, token, report, clock):
     assert app.summary(token, report)["seconds_remaining"] == 1
     clock.advance(.001)
     with pytest.raises(RequestError):
-        app.pay(token, report, uuid4())
+        app.checkout(token, report, uuid4())
     app.maintenance.run_once()
     app.maintenance.cleanup(initial["id"])
     assert app.history(token)["reports"][0]["seconds_remaining"] == 0
@@ -48,7 +49,7 @@ def test_exact_deadline_retains_snapshot(app, token, report, clock):
 def test_mixed_reports_and_legacy_files(app, sample, report, token, clock):
     legacy = app.storage.root / "uploads" / "legacy_output.json"
     legacy.write_bytes(b"legacy")
-    app.pay(token, report, uuid4())
+    purchase(app, token, report, uuid4())
     second = app.upload(token, uuid4(), sample)["report_id"]
     clock.advance(301)
     restarted = restart(app)
@@ -57,7 +58,7 @@ def test_mixed_reports_and_legacy_files(app, sample, report, token, clock):
     assert set(restarted.summary(token, report)["files"].values()) == {"available"}
     assert set(restarted.summary(token, second)["files"].values()) == {"deleted"}
     with pytest.raises(RequestError):
-        restarted.pay(token, second, uuid4())
+        restarted.checkout(token, second, uuid4())
 
 
 def test_locked_file_and_backoff(app, report, clock):
@@ -88,7 +89,7 @@ def test_purchase_requires_intact_files(app, report, token, kind, damage):
     key = uuid4()
     for _ in range(2):
         with pytest.raises(RequestError):
-            app.pay(token, report, key)
+            app.checkout(token, report, key)
     assert linked(app)[kind]["state"] == damage
     with app.connect() as conn:
         assert conn.execute("SELECT status FROM payment_attempts").fetchall() == [{"status": "failed"}]
@@ -96,7 +97,7 @@ def test_purchase_requires_intact_files(app, report, token, kind, damage):
 
 
 def test_paid_loss_is_not_cleanup(app, report, token):
-    app.pay(token, report, uuid4())
+    purchase(app, token, report, uuid4())
     path = app.storage.path(linked(app)["repair"])
     path.unlink()
     with pytest.raises(RequestError):
@@ -150,7 +151,7 @@ def test_committed_claim_resume_after_delete_interruption(app, token, report, cl
     assert app.maintenance.authorize(parent)
     assert app.storage.path(upload).exists()
     with pytest.raises(RequestError):
-        app.pay(token, report, uuid4())
+        app.checkout(token, report, uuid4())
     delete = app.storage.delete
 
     def interrupt(file):
@@ -232,15 +233,28 @@ def test_uncertain_upload_outcome(app, sample, token, monkeypatch, rollback):
 @pytest.mark.parametrize("rollback", [False, True])
 def test_payment_commit_outcome(app, report, token, monkeypatch, rollback):
     key = uuid4()
-    monkeypatch.setattr(app, "connect", lose_commit_response(app.connect, rollback=rollback))
-    with pytest.raises(psycopg.OperationalError):
-        app.pay(token, report, key)
+    app.checkout(token, report, key)
+    obj = app.payments.provider._sessions.paid(report)
+    delivery = event(obj)
+    apply = app.payments._apply
+
+    def lose_reply(*args):
+        with monkeypatch.context() as scope:
+            scope.setattr(app, "connect", lose_commit_response(app.connect, rollback=rollback))
+            return apply(*args)
+
+    with monkeypatch.context() as scope:
+        scope.setattr(app.payments, "_apply", lose_reply)
+        with pytest.raises(psycopg.OperationalError):
+            app.payments.webhook(*delivery)
     assert app.summary(token, report)["paid"] is not rollback
     if rollback:
         with pytest.raises(RequestError):
             app.results(token, report, explicit=True)
-    app.pay(token, report, key)
-    app.pay(token, report, uuid4())
+    app.payments.webhook(*delivery)
+    for retry in (key, uuid4()):
+        with pytest.raises(RequestError):
+            app.checkout(token, report, retry)
     with app.connect() as conn:
         assert conn.execute("SELECT amount_minor, currency, status FROM payment_attempts").fetchall() == [
             dict(amount_minor=5000, currency="USD", status="succeeded")]

@@ -68,6 +68,12 @@ def publish(conn, storage, report):
     return ready
 
 
+def reserved(conn, report_id):
+    return conn.execute("""
+        SELECT 1 FROM payment_attempts WHERE report_id=%s AND provider='stripe' AND status='pending'
+    """, (report_id,)).fetchone() is not None
+
+
 class Maintenance:
     def __init__(self, connect, storage):
         self.connect = connect
@@ -78,7 +84,8 @@ class Maintenance:
         with self.connect() as conn:
             report = report_lock(conn, report_id)
             timestamp = sessions.now(conn)
-            if not report or report["paid_at"] or timestamp < report["unpaid_deadline"]:
+            if (not report or report["paid_at"] or timestamp < report["unpaid_deadline"]
+                    or reserved(conn, report_id)):
                 return False
             if not report["cleanup_authorized_at"]:
                 conn.execute("""
@@ -98,7 +105,7 @@ class Maintenance:
             report = report_lock(conn, report_id)
             timestamp = sessions.now(conn)
             if (not report or report["paid_at"] or not report["cleanup_authorized_at"]
-                    or report["unpaid_deadline"] > timestamp):
+                    or report["unpaid_deadline"] > timestamp or reserved(conn, report_id)):
                 return
             file = conn.execute("""
                 SELECT * FROM report_files WHERE report_id = %s AND kind = %s AND state = 'pending'
@@ -135,7 +142,10 @@ class Maintenance:
             """, (timestamp,)).fetchall()
             due = conn.execute("""
                 (SELECT id FROM reports WHERE paid_at IS NULL AND cleanup_authorized_at IS NULL
-                    AND unpaid_deadline <= %s ORDER BY unpaid_deadline LIMIT 32)
+                    AND unpaid_deadline <= %s AND NOT EXISTS (
+                        SELECT FROM payment_attempts p WHERE p.report_id=reports.id
+                        AND p.provider='stripe' AND p.status='pending')
+                    ORDER BY unpaid_deadline LIMIT 32)
                 UNION
                 (SELECT report_id AS id FROM report_files WHERE state = 'pending'
                     AND next_attempt_at <= %s ORDER BY next_attempt_at LIMIT 64)
