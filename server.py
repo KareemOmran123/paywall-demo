@@ -1,679 +1,502 @@
+"""Loopback-only customer demo. Start only against an already migrated database."""
 
-from http.server import HTTPServer, BaseHTTPRequestHandler
-from http.cookies import SimpleCookie
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 import json
+import os
+import re
 import secrets
-import time
 import threading
+from uuid import UUID
 
+import psycopg
 
-# For the demo, we're giving unpaid reports 60 seconds before
-# deleting them. If the user pays, we'll retain the report for
-# another 5 minutes so they have time to download it.
-UNPAID_EXPIRY = 60
-PAID_EXPIRY = 300
+import administration
+import catalog
+from email_config import validate_email_settings
+from reports import Reports
+import sessions
+from fulfillment import Fulfillment
+from sessions import RequestError
+from storage_files import artifact_name, check_path
 
+CONFIG_PATH = Path(__file__).parent / "config.json"
 
-# This is essentially our temporary database. All customer
-# reports and repair scripts are held here in limbo.
-# In production, we could use something like Redis. (Remote Dictionary Server)
-reports = {}
+# Retrieve environment variables and optionally require a value
+def get_env_variable(name, required=False):
 
-# Makes sure two threads aren't modifying our storage
-# at the same time.
-lock = threading.Lock()
+    value = os.getenv(name)
 
-# Read customer upload file and generate report based on information in the file. 
-def process_output_file(path):
+    if required and not value:
+        raise RuntimeError(
+            f"Missing required environment variable: {name}"
+        )
 
-    # Read physical file from storage folder
-    data = json.loads(path.read_text(encoding="utf-8"))
+    return value
 
-    if not isinstance(data, dict):
-        raise ValueError("Invalid output file format")
+# Make sure a configuration setting is a whole number
+# and falls within the range we allow.
+def validate_integer(value, setting_name, minimum, maximum=None):
 
-    tables = data.get("tables")
+    if type(value) is not int:
+        raise RuntimeError(
+            f"Configuration error: {setting_name} must be an integer"
+        )
 
-    if not isinstance(tables, list):
-        raise ValueError("Invalid output file format")
+    if value < minimum:
+        raise RuntimeError(
+            f"Configuration error: {setting_name} must be at least {minimum}"
+        )
 
-    health_score = 100
-    critical_issues = 0
-    warnings = 0
-    issues = []
+    if maximum is not None and value > maximum:
+        raise RuntimeError(
+            f"Configuration error: {setting_name} cannot exceed {maximum}"
+        )
 
-    # Store proposed repair command for each issue found
-    repair_commands = []
+# Check that the entire configuration file contains
+# the settings our application needs.
+def validate_config(config):
 
-    # Go through each table and check for issues based on the output file data.
-    for table in tables:
-
-        table_name = table["table_name"]
-        fragmentation = table["fragmentation"]
-
-        if not isinstance(table_name, str):
-            raise ValueError("Invalid table name")
-
-        if not isinstance(fragmentation, (int, float)):
-            raise ValueError("Invalid fragmentation")
-
-        if not 0 <= fragmentation <= 100:
-            raise ValueError("Invalid fragmentation value")
-
-        # For demo anything above or equal to 70% is considered a critical issue.
-        if fragmentation >= 70:
-
-            critical_issues += 1
-            health_score -= 20
-
-            issues.append(
-                f"{table_name}: {fragmentation}% fragmentation (Critical)"
-            )
-
-            # Generate a proposed repair for this specific table
-            safe_name = table_name.replace("]", "]]")
-
-            repair_commands.append(
-                f"ALTER INDEX ALL ON [dbo].[{safe_name}] REBUILD;"
-            )
-
-        # Anything between 30% and 70% is a warning.
-        elif fragmentation >= 30:
-
-            warnings += 1
-            health_score -= 10
-
-            issues.append(
-                f"{table_name}: {fragmentation}% fragmentation (Warning)"
-            )
-
-            # Generate less intensive maintenance recommendation for this specific table
-            safe_name = table_name.replace("]", "]]")
-
-            repair_commands.append(
-                f"ALTER INDEX ALL ON [dbo].[{safe_name}] REORGANIZE;"
-            )
-
-    # Return generated report to backend
-    return {
-        "health_score": max(0, health_score),
-        "critical_issues": critical_issues,
-        "warnings": warnings,
-        "issues": issues,
-        "repair_commands": repair_commands
-    }
-
-# Take repair recommendations from diagnostic engine and turn them into an actual SQL file on the backend
-def generate_repair_file(report_id, generated_report):
-
-    filename = f"{report_id}_repair.sql"
-
-    path = (
-        Path(__file__).parent
-        / "storage"
-        / "repair_scripts"
-        / filename
-    )
-
-    # Adds basic information to the top of the script
-    lines = [
-        "-- Database Repair Script",
-        f"-- Report ID: {report_id}",
-        "-- Generated by Paywall Demo",
-        "-- DEMONSTRATION PURPOSES ONLY",
-        "-- All commands are disabled for safety",
-        ""
+    # Make sure all required configuration sections exist.
+    required_sections = [
+        "reports",
+        "uploads",
+        "diagnostics",
+        "server",
+        "auth",
+        "email"
     ]
 
-    # Add repair commands based on the issues identified in the customers uploaded file
-    for command in generated_report["repair_commands"]:
-
-        for line in command.splitlines():
-            lines.append(f"-- {line}")
-
-    if not generated_report["repair_commands"]:
-        lines.append("-- No repair commands required under demo rules.")
-
-    # Physically save generated script to storage folder
-    path.write_text("\n".join(lines), encoding="utf-8")
-
-    print("REPAIR SCRIPT CREATED:", filename)
-
-    return path
-
-# When the customer report is no longer needed we need to delete the physical files associated with it. 
-def delete_report_files(report):
-
-    # These are the two customer-specific files we are temporarily holding on the backend
-    for key in ("upload_path", "repair_path"):
-
-        file_path = report.get(key)
-
-        if file_path:
-            path = Path(file_path)
-
-            # Make sure file exists before deleting
-            if path.is_file():
-                path.unlink()
-                print("FILE DELETED:", path.name)
-
-# This runs continuously in the background and checks whether
-# any of our stored reports have expired.
-def cleanup_reports():
-    while True:
-        with lock:
-            now = time.monotonic()
-
-            # Identify all reports that have passed their
-            # expiration time.
-            expired = [
-                key for key, report in reports.items()
-                if report["expires_at"] <= now
-            ]
-
-            # If the customer never paid and their time is up,
-            # we no longer need to hold their report or script.
-            # Paid reports are also deleted once their retention
-            # period expires.
-            for key in expired:
-                report = reports[key]
-
-                # Delete physical files first. If deletion fails, retain report so cleanup can try again
-                try:
-                    delete_report_files(report)
-
-                except OSError as error:
-                    print("CLEANUP FAILED:", error)
-                    continue
-
-                # Once files are gone, remove the report itself from temp memory.
-                print("DELETED REPORT:", report["report_id"])
-
-                del reports[key]
-
-        # We're checking for expired reports every second.
-        time.sleep(1)
-
-
-# This is where we're defining how the backend responds
-# to requests coming in from the customer's browser.
-class Server(BaseHTTPRequestHandler):
-
-    # Since we're not requiring users to create an account,
-    # we need another way of identifying them.
-    # We're doing that through an anonymous session cookie.
-    def get_session(self):
-        cookies = SimpleCookie(self.headers.get("Cookie", ""))
-
-        if "session_id" in cookies:
-            return cookies["session_id"].value
-
-        return None
-
-
-    # This is just a reusable function for sending information
-    # from the backend to the frontend.
-    def send_json(self, data, status=200, session=None):
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-
-        # We don't want the browser caching sensitive reports.
-        self.send_header("Cache-Control", "no-store")
-
-        # If this is a new customer session, we're giving their
-        # browser a cookie so we can recognize them later
-        # without requiring a login.
-        if session:
-            self.send_header(
-                "Set-Cookie",
-                f"session_id={session}; Path=/; HttpOnly; SameSite=Strict"
+    for section in required_sections:
+        if section not in config or not isinstance(config[section], dict):
+            raise RuntimeError(
+                f"Configuration error: Missing or invalid section '{section}'"
             )
 
-        self.end_headers()
-        self.wfile.write(json.dumps(data).encode())
+    # Make sure every required setting exists.
+    required_settings = {
+        "reports": [
+            "unpaid_expiry_seconds"
+        ],
+        "uploads": ["max_size_mb"],
+        "diagnostics": [
+            "critical_threshold",
+            "warning_threshold",
+            "critical_score_deduction",
+            "warning_score_deduction"
+        ],
+        "server": ["host", "port"]
+    }
 
-
-    # GET requests are essentially the frontend asking
-    # the backend for information.
-    def do_GET(self):
-
-        # If the customer is just visiting the website,
-        # send them the HTML page.
-        if self.path == "/":
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html")
-            self.end_headers()
-
-            path = Path(__file__).parent / "public" / "index.html"
-            self.wfile.write(path.read_bytes())
-            return
-
-        # This allows the customer to download free script from backend folder.
-        if self.path == "/api/diagnostic":
-
-            path = (
-                Path(__file__).parent
-                / "storage"
-                / "diagnostic_scripts"
-                / "diagnostic.sql"
-            )
-
-            # Make sure the file actually exists before trying to send it to the client.
-            if not path.is_file():
-                self.send_json({"error": "Script not found"}, 404)
-                return
-
-            self.send_response(200)
-            self.send_header("Content-Type", "application/octet-stream")
-            self.send_header(
-                "Content-Disposition",
-                'attachment; filename="diagnostic.sql"'
-            )
-            self.end_headers()
-
-            # Read the contents of the diagnostic script file and send it to the client.
-            self.wfile.write(path.read_bytes())
-            return
-
-        # Before returning any report information, we need
-        # to figure out which customer is making the request.
-        session = self.get_session()
-
-        with lock:
-
-            # Retrieve only the report associated with
-            # this customer's anonymous session.
-            report = reports.get(session)
-
-            # Double-check that the report hasn't expired.
-            # We don't want to release an expired report even
-            # if our background cleanup hasn't run yet.
-            if report and report["expires_at"] <= time.monotonic():
-
-                # Even if background cleanup has not run yet, we do not want to allow access to expired reports
-                try:
-                    delete_report_files(report)
-                    print("DELETED REPORT:", report["report_id"])
-                    del reports[session]
-
-                except OSError as error:
-                    print("CLEANUP FAILED:", error)
-
-                report = None
-
-            # This is our free preview endpoint.
-            # We're explicitly deciding what information the
-            # customer is allowed to see before they pay.
-            if self.path == "/api/status":
-
-                # Locate our free diagnostic script so the frontend can confirm whether it exists
-                diagnostic_path = (
-                    Path(__file__).parent
-                    / "storage"
-                    / "diagnostic_scripts"
-                    / "diagnostic.sql"
+    for section, settings in required_settings.items():
+        for setting in settings:
+            if setting not in config[section]:
+                raise RuntimeError(
+                    f"Configuration error: Missing setting '{section}.{setting}'"
                 )
 
-                diagnostic_exists = diagnostic_path.is_file()
-
-                # If the customer doesnt have an active report, there are no customer specific files to display
-                if not report:
-                    self.send_json({
-                        "stored": False,
-                        "diagnostic_exists": diagnostic_exists,
-                        "upload_exists": False,
-                        "repair_exists": False
-                    })
-                    return
-
-                # Retrieve the actual file locations associated with this customers report
-                upload_path = Path(report["upload_path"]) if report.get("upload_path") else None
-                repair_path = Path(report["repair_path"]) if report.get("repair_path") else None
-
-                # Physically check whether both files exists. We are no longer assuming they exist just because the report is stored in memory
-                upload_exists = upload_path is not None and upload_path.is_file()
-                repair_exists = repair_path is not None and repair_path.is_file()
-
-                # Notice we're only returning the summary
-                # and some information about the report status.
-                # The actual findings and repair script are
-                # still sitting on the backend.
-                self.send_json({
-                    "stored": True,
-                    "diagnostic_exists": diagnostic_exists,
-                    "upload_exists": upload_exists,
-                    "repair_exists": repair_exists,
-
-                    "upload_filename": upload_path.name if upload_exists else None,
-                    "repair_filename": repair_path.name if repair_exists else None,
-
-                    "upload_size": upload_path.stat().st_size if upload_exists else 0,
-                    "repair_size": repair_path.stat().st_size if repair_exists else 0,
-                    "session_id": session[:8] + "...",
-                    "report_id": report["report_id"],
-                    "health_score": report["health_score"],
-                    "critical_issues": report["critical_issues"],
-                    "warnings": report["warnings"],
-                    "paid": report["paid"],
-                    "seconds_remaining": max(
-                        0,
-                        int(report["expires_at"] - time.monotonic())
-                    )
-                })
-
-            # This is the endpoint the customer needs to access
-            # in order to retrieve their actual results and script.
-            elif self.path == "/api/results":
-
-                # First, make sure their report still exists.
-                # If it's been deleted, there's nothing to unlock.
-                if not report:
-                    self.send_json(
-                        {"error": "Report expired or does not exist"},
-                        404
-                    )
-                    return
-
-                # THIS IS THE ACTUAL PAYWALL.
-                # We're checking payment status on the backend,
-                # not the frontend. If they haven't paid,
-                # we reject the request and stop right here.
-                if not report["paid"]:
-                    self.send_json(
-                        {"error": "Payment required"},
-                        403
-                    )
-                    return
-
-                # The only way to reach this line is if the
-                # customer's report exists and has been paid for.
-                # We can now release the private information.
-                self.send_json(report["private_results"])
-
-            # This is where the customer requests their actual repair script from the backend storage folder
-            elif self.path == "/api/download":
-
-                # Make sure customer report still exists
-                if not report:
-                    self.send_json(
-                        {"error": "Report expired or does not exist"}, 404
-                    )
-                    return 
-
-                # Apply same paywall to physical file downloads. Doesnt read the file until payment is confirmed
-                if not report["paid"]:
-                    self.send_json(
-                        {"error": "Payment required"}, 403
-                    )
-                    return
-
-                # Retrieve location of this customers script
-                repair_path = report.get("repair_path")
-
-                if not repair_path:
-                    self.send_json(
-                        {"error": "Repair script not found"}, 404
-                    )
-                    return
-                path = Path(repair_path)
-
-                # Confirm physical file exists
-                if not path.is_file():
-                    self.send_json(
-                        {"error": "Repair script not found"}, 404
-                    )
-                    return
-
-                # Payment has been confirmed so now we read the physical file and send it to the customer
-                self.send_response(200)
-                self.send_header(
-                    "Content-Type",
-                    "application/octet-stream"
-                )
-                self.send_header(
-                    "Content-Disposition",
-                    f'attachment; filename="{path.name}"'
-                )
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-
-                self.wfile.write(path.read_bytes())
-                return
-
-            # If someone requests an endpoint that doesn't
-            # exist, we're not returning anything useful.
-            else:
-                self.send_json({"error": "Not found"}, 404)
-
-
-    # POST requests are the frontend asking the backend
-    # to perform an action or change something.
-    def do_POST(self):
-
-        session = self.get_session()
-
-        # Receive the output file that the customer uploades and store it in the backend.
-        if self.path == "/api/upload":
-
-            # Figure out how much data the browser is sending
-            content_length = int(self.headers.get("content-Length", 0))
-
-            # Make sure customer sends something
-            if content_length <= 0:
-                self.send_json({"error": "No file uploaded"}, 400)
-                return
-
-            # Limit upload size to 5MB
-            if content_length > 5242880:
-                self.send_json({"error": "File too large"}, 413)
-                return
-
-            # Read the content of the uploaded file
-            file_data = self.rfile.read(content_length)
-
-            # Make sure its a valid JSON
-            try:
-                json.loads(file_data)
-            except (ValueError, UnicodeError):
-                self.send_json({"error": "Invalid JSON file"}, 400)
-                return
-
-            # Give each upload its own filename so customers uploading files with the same name don't overwrite each other.
-            upload_id = secrets.token_hex(6)
-            filename = f"{upload_id}_output.json"
-
-            # Determine where file should be stored
-            path = (
-                Path(__file__).parent
-                / "storage"
-                / "uploads"
-                / filename
-            )
-
-            # Write the uploaded file to the folder
-            path.write_bytes(file_data)
-
-            print("FILE UPLOADED:", filename)
-
-            # Read customer file and generate report
-            try:
-                generated_report = process_output_file(path)
-            except (ValueError, KeyError, TypeError):
-                path.unlink(missing_ok=True)
-                self.send_json(
-                    {"error": "Invalid output file format"}, 400
-                )
-                return
-
-            # Generate physical repair script using findings from customers uploaded file
-            repair_path = generate_repair_file(
-                upload_id,
-                generated_report
-            )
-
-            # Identify customer without login
-            if not session:
-                session = secrets.token_urlsafe(32)
-
-            # Store generated report against their session
-            with lock:
-
-                # if customer already has a report remove old files before replacing it
-                previous_report = reports.get(session)
-
-                if previous_report:
-                    try:
-                        delete_report_files(previous_report)
-                    except OSError as error:
-                        print("CLEANUP FAILED:", error)
-
-                        # Remove the newly generated files since we couldnt replace previous report
-                        delete_report_files({
-                            "upload_path": str(path),
-                            "repair_path": str(repair_path)
-                        })
-
-                        self.send_json({
-                            "error": "Unable to replace previous report"
-                        }, 500)
-
-                        return
-
-                    print("REPLACED REPORT:", previous_report["report_id"])
-                # Temp database holding customer specific report information and references to the physical files.
-                reports[session] = {
-                    "report_id": upload_id,
-                    "health_score": generated_report["health_score"],
-                    "critical_issues": generated_report["critical_issues"],
-                    "warnings": generated_report["warnings"],
-                    
-                    # Keep track of where their uploaded file is stored
-                    "upload_path": str(path),
-
-                    # Keep track of where this customers repair script lives
-                    "repair_path": str(repair_path),
-
-                    # Report starts off unpaid
-                    "paid": False,
-
-                    # Start the expiration timer for this report
-                    "expires_at": time.monotonic() + UNPAID_EXPIRY,
-
-                    # This is the information we're holding in limbo until the customer pays.
-                    "private_results": {
-                        "issues": generated_report["issues"],
-                    }
-                }
-
-            print("CREATED REPORT:", upload_id)
-            
-            # Confirm that file was successfully stored
-            self.send_json({
-                "message": "File uploaded and report generated",
-                "filename": filename,
-                "size_bytes": len(file_data)
-            }, session=session)
-
-            return
-
-        with lock:
-
-            if self.path == "/api/pay":
-
-                report = reports.get(session)
-
-                # Make sure the report still exists and hasn't
-                # expired before allowing the purchase.
-                if not report or report["expires_at"] <= time.monotonic():
-                    self.send_json(
-                        {"error": "Report expired or does not exist"},
-                        404
-                    )
-                    return
-
-                # Once payment is confirmed, we're changing
-                # the status of this specific customer's report.
-                if not report["paid"]:
-                    report["paid"] = True
-
-                    # Since they've paid, we're extending the
-                    # expiration time so they have enough time
-                    # to retrieve and download their script.
-                    report["expires_at"] = (
-                        time.monotonic() + PAID_EXPIRY
-                    )
-
-                print("PAID REPORT:", report["report_id"])
-
-                # We're confirming payment here. The customer
-                # can now request the previously locked results.
-                self.send_json({
-                    "message": "Payment successful"
-                })
-
-            # Allows to manually delete a customer report and its 
-            elif self.path == "/api/reset":
-
-                report = reports.get(session)
-                if report:
-                    try:
-                        delete_report_files(report)
-                    except OSError as error:
-                        print("CLEANUP FAILED:", error)
-
-                        self.send_json({
-                            "error": "Unable to delete report files"
-                        }, 500)
-
-                        return
-
-                    del reports[session]
-
-                    print("DELETED REPORT:", report["report_id"])
-
-                self.send_json({
-                    "message": "Report and associated files deleted"
-                })
-
-            else:
-                self.send_json({"error": "Not found"}, 404)
-
-
-# Everything above defines how the server should behave.
-# This section actually starts it.
-if __name__ == "__main__":
-
-    # Since the report metadata is currently stored in memory restarting the server
-    # means we lose our report records. Clear any leftover customer files from previous runs
-    storage_path = Path(__file__).parent / "storage"
-
-    for folder, pattern in (
-        ("uploads", "*_output.json"),
-        ("repair_scripts", "*_repair.sql")
+    # Validate report expiration settings.
+    validate_integer(
+        config["reports"]["unpaid_expiry_seconds"],
+        "reports.unpaid_expiry_seconds",
+        1, 2147483647
+    )
+
+    # Validate upload settings.
+    validate_integer(
+        config["uploads"]["max_size_mb"],
+        "uploads.max_size_mb",
+        1, 1024
+    )
+
+    # Validate diagnostic thresholds and deductions.
+    diagnostics = config["diagnostics"]
+
+    for setting in (
+        "critical_threshold",
+        "warning_threshold",
+        "critical_score_deduction",
+        "warning_score_deduction"
     ):
-        folder_path = storage_path / folder
+        validate_integer(
+            diagnostics[setting],
+            f"diagnostics.{setting}",
+            0,
+            100
+        )
 
-        for file_path in folder_path.glob(pattern):
+    # Critical threshold must be higher than warning threshold.
+    if diagnostics["critical_threshold"] <= diagnostics["warning_threshold"]:
+        raise RuntimeError(
+            "Configuration error: Critical threshold must be higher than warning threshold"
+        )
 
-            if file_path.is_file():
-                file_path.unlink()
-                print("STARTUP CLEANUP:", file_path.name)
+    # Validate server settings.
+    if config["server"]["host"] != "127.0.0.1":
+        raise RuntimeError(
+            "Configuration error: server.host must be 127.0.0.1"
+        )
 
-    # Start a separate background process that continuously
-    # cleans up expired reports, even if nobody is on the website.
-    threading.Thread(
-        target=cleanup_reports,
-        daemon=True
-    ).start()
+    validate_integer(
+        config["server"]["port"],
+        "server.port",
+        1,
+        65535
+    )
+    validate_email_settings(config["email"])
+    auth = config["auth"]
+    limits = {
+        "code_lifetime_seconds": (60, 86400), "max_attempts": (1, 10),
+        "resend_cooldown_seconds": (1, 3600), "email_requests_per_hour": (1, 20),
+        "browser_requests_per_hour": (1, 100), "app_requests_per_hour": (1, 1000),
+        "inactivity_seconds": (1, 604800), "absolute_seconds": (1, 2592000),
+    }
+    if auth.keys() != limits.keys():
+        raise RuntimeError("Missing or unknown authentication settings.")
+    for setting, bounds in limits.items():
+        validate_integer(auth[setting], f"auth.{setting}", *bounds)
+    if auth["code_lifetime_seconds"] % 60:
+        raise RuntimeError("Use whole minutes for the verification email.")
+    if auth["inactivity_seconds"] > auth["absolute_seconds"]:
+        raise RuntimeError("Inactivity cannot exceed the maximum session lifetime.")
 
-    # We're hosting everything locally on our own computer
-    # for the purposes of this demonstration.
-    server = HTTPServer(("127.0.0.1", 8000), Server)
+# Read the application settings when the server starts.
+def load_config():
 
-    print("Website running at http://localhost:8000")
-    print("Press Ctrl+C to stop the server.")
+    try:
+        with CONFIG_PATH.open("r", encoding="utf-8") as config_file:
+            config = json.load(config_file)
 
-    # Keep the server running so it can continue receiving
-    # and responding to requests from the frontend.
-    server.serve_forever()
+    except FileNotFoundError as error:
+        raise RuntimeError("config.json could not be found") from error
+
+    except json.JSONDecodeError as error:
+        raise RuntimeError("config.json contains invalid JSON") from error
+
+    if not isinstance(config, dict):
+        raise RuntimeError("config.json must contain a JSON object")
+
+    # Make sure all settings are valid before application uses them.
+    validate_config(config)
+
+    return config
+
+# Keep the loaded settings available throughout the application.
+CONFIG = load_config()
+
+
+def uuid_value(value):
+    try:
+        parsed = UUID(value or "")
+        if parsed.version == 4 and str(parsed) == value:
+            return parsed
+    except ValueError:
+        pass
+    raise RequestError(400, "Expected a canonical UUID v4.")
+
+
+class LocalServer(ThreadingHTTPServer):
+    def __init__(self, app, port):
+        self.app = app
+        self.local_admin = os.getenv("LOCAL_ADMIN_ENABLED") == "1"
+        super().__init__(("127.0.0.1", port), Server)
+
+    def handle_error(self, request, client_address):
+        print("Request failed.")
+
+
+class Server(BaseHTTPRequestHandler):
+    timeout = 15
+
+    def log_message(self, *args):
+        # Never log caller-controlled request lines, headers or diagnostics.
+        pass
+
+    def send_error(self, code, message=None, explain=None):
+        self.reply({"error": "Invalid request."}, code)
+
+    def reply(self, body, status=200, *, cookies=(), filename=None, html=False):
+        mime = "application/json"
+        if filename:
+            mime = "application/octet-stream"
+        elif html:
+            mime = "text/html; charset=utf-8"
+        else:
+            body = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        if filename:
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        for name, value, lifetime in cookies:
+            self.send_header("Set-Cookie", f"{name}={value}; Max-Age={lifetime}; "
+                             "Path=/; HttpOnly; SameSite=Strict")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def header(self, name):
+        values = self.headers.get_all(name, [])
+        if len(values) > 1:
+            raise RequestError(400, "Duplicate request header.")
+        return values[0] if values else None
+
+    def validate_request(self, post):
+        for name in ("Content-Length", "Content-Type", "Idempotency-Key", "X-Demo-Action",
+                     "X-Diagnostic-Product", "X-Diagnostic-Version", "X-Demo-Customer"):
+            self.header(name)
+        port = self.server.server_port
+        host = self.header("Host")
+        allowed = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        if port == 80:
+            allowed.update({"127.0.0.1", "localhost"})
+        origin = self.header("Origin")
+        webhook = post and self.path == "/api/stripe/webhook"
+        landing = not post and self.path == "/checkout-return"
+        if host not in allowed or not webhook and (
+                (post or origin is not None) and origin != f"http://{host}"
+                or not landing and self.header("Sec-Fetch-Site") not in (None, "none", "same-origin")
+                or post and self.header("X-Demo-Action") != "explicit"):
+            raise RequestError(403, "Same-origin request required.")
+        if self.header("Transfer-Encoding") is not None:
+            raise RequestError(400, "Unsupported transfer encoding.")
+        if webhook or landing:
+            return {}
+        raw = self.header("Cookie") or ""
+        cookies = {}
+        for field in raw.split(";"):
+            name, _, value = field.strip().partition("=")
+            if name in ("guest", "customer", "browser", "preauth"):
+                if name in cookies:
+                    raise RequestError(400, "Duplicate cookie.")
+                cookies[name] = value
+        return cookies
+
+    def upload_body(self, limit):
+        length = self.header("Content-Length")
+        if length is None:
+            raise RequestError(411, "Content-Length required.")
+        if not re.fullmatch(r"[0-9]{1,12}", length) or not int(length):
+            raise RequestError(400, "Invalid upload length.")
+        size = int(length)
+        if size > limit:
+            raise RequestError(413, "File too large.")
+        if (self.header("Content-Type") or "").split(";")[0].lower() != "application/json":
+            raise RequestError(415, "Expected application/json.")
+        body = self.rfile.read(size)
+        if len(body) != size:
+            raise RequestError(400, "Incomplete upload.")
+        return body
+
+    def do_GET(self):
+        self.handle_route(False)
+
+    def do_POST(self):
+        self.handle_route(True)
+
+    def handle_route(self, post):
+        try:
+            self.route(post, self.validate_request(post))
+        except RequestError as error:
+            self.reply({"error": str(error)}, error.status)
+        except TimeoutError:
+            self.reply({"error": "Invalid or incomplete request."}, 400)
+        except (OSError, RuntimeError, psycopg.Error):
+            self.reply({"error": "Service unavailable. Please retry."}, 503)
+        except Exception:
+            self.reply({"error": "Request failed."}, 500)
+
+    def auth_fields(self, names):
+        def unique(pairs):
+            fields = dict(pairs)
+            if len(fields) != len(pairs):
+                raise ValueError
+            return fields
+
+        try:
+            fields = json.loads(self.upload_body(2048).decode("utf-8"), object_pairs_hook=unique)
+            if isinstance(fields, dict) and fields.keys() == names:
+                return fields
+        except (ValueError, RecursionError):
+            pass
+        raise RequestError(400, "Invalid sign-in details.")
+
+    def sign_in(self, cookies):
+        app = self.server.app
+        browser, binding = cookies.get("browser"), cookies.get("preauth")
+        if cookies.get("customer"):
+            with app.connect() as conn:
+                try:
+                    sessions.authenticated(conn, cookies["customer"])
+                except RequestError:
+                    pass
+                else:
+                    raise RequestError(409, "Already signed in. Refresh this page.")
+        if self.path == "/api/auth/start":
+            if self.header("Content-Length") not in (None, "0"):
+                raise RequestError(400, "This action accepts no data.")
+            if not sessions.token_hash(browser):
+                browser = secrets.token_urlsafe(32)
+            if not sessions.token_hash(binding):
+                binding = secrets.token_urlsafe(32)
+            return self.reply({}, cookies=[("browser", browser, 86400), ("preauth", binding, 86400)])
+        if self.path == "/api/auth/request":
+            fields = self.auth_fields({"email"})
+            result = app.auth.request(fields["email"], browser, binding, cookies.get("guest"))
+            return self.reply(result)
+        fields = self.auth_fields({"email", "code"})
+        login = app.auth.verify(fields["email"], fields.pop("code"), browser, binding, cookies.get("guest"))
+        changes = [("customer", login.token, app.config["auth"]["absolute_seconds"]), ("preauth", "", 0)]
+        if login.guest_revoked:
+            changes.append(("guest", "", 0))
+        return self.reply({"authenticated": True}, cookies=changes)
+
+    def diagnostic_selection(self):
+        return catalog.selection(self.header("X-Diagnostic-Product"), self.header("X-Diagnostic-Version"))
+
+    def admin_allowed(self):
+        return (self.server.local_admin
+                and self.server.app.config["server"]["host"] == "127.0.0.1"
+                and self.server.server_address[0] == "127.0.0.1"
+                and self.client_address[0] == "127.0.0.1"
+                and not any(key.lower() == "forwarded" or key.lower().startswith("x-forwarded-")
+                            for key in self.headers))
+
+    def route(self, post, cookies):
+        app = self.server.app
+        token = cookies.get("customer")
+        if self.path == "/api/admin":
+            if not self.admin_allowed():
+                raise RequestError(404, "Not found.")
+            if post:
+                return self.reply(administration.apply(
+                    app, self.upload_body(1_400_000), CONFIG_PATH, load_config, validate_config))
+            return self.reply(administration.overview(app, load_config()))
+        if not post:
+            if self.path in ("/", "/checkout-return"):
+                page = check_path(Path(__file__).absolute().parent / "public" / "index.html")
+                content = page.read_bytes()
+                if self.admin_allowed():
+                    panel = check_path(page.parent / "admin.html")
+                    content = content.replace(b"<!-- local administration -->", panel.read_bytes())
+                return self.reply(content, html=True)
+            if self.path == "/api/catalog":
+                return self.reply(app.list_catalog())
+            if self.path == "/api/account":
+                with app.connect() as conn:
+                    session = sessions.authenticated(conn, token)
+                    account = conn.execute("SELECT id AS customer_id, email FROM customers WHERE id=%s",
+                                           (session["customer_id"],)).fetchone()
+                return self.reply(account)
+            if self.path == "/api/status":
+                return self.reply(app.history(token))
+            if self.path == "/api/auth/pending":
+                return self.reply(app.auth.pending(cookies.get("browser"), cookies.get("preauth")))
+        else:
+            if self.path == "/api/stripe/webhook":
+                signature = self.header("Stripe-Signature")
+                if not signature:
+                    raise RequestError(400, "Missing Stripe signature.")
+                app.payments.webhook(self.upload_body(256 * 1024), signature)
+                return self.reply({"received": True})
+            if self.path in ("/api/auth/start", "/api/auth/request", "/api/auth/verify"):
+                return self.sign_in(cookies)
+            if self.path == "/api/upload":
+                with app.connect() as conn:
+                    session = sessions.authenticated(conn, token)
+                    # A stale tab must not upload into a newly signed-in account.
+                    # This optional assertion can only deny an authenticated action.
+                    expected = self.header("X-Demo-Customer")
+                    if expected is not None and expected != str(session["customer_id"]):
+                        raise RequestError(401, "Account changed. Reload before uploading.")
+                body = self.upload_body(app.config["uploads"]["max_size_mb"] * 1024 * 1024)
+                key = uuid_value(self.header("Idempotency-Key"))
+                return self.reply(app.upload(token, key, body, self.diagnostic_selection()))
+            if self.header("Content-Length") not in (None, "0"):
+                raise RequestError(400, "This action accepts no data.")
+            if self.path == "/api/auth/logout":
+                with app.connect() as conn:
+                    sessions.logout(conn, token)
+                return self.reply({"authenticated": False}, cookies=[("customer", "", 0), ("preauth", "", 0)])
+            if self.path == "/api/diagnostic":
+                selection = self.diagnostic_selection() or catalog.LEGACY_SELECTION
+                return self.reply(app.diagnostic(token, selection), filename=artifact_name(*selection))
+            if self.path == "/api/reset":
+                with app.connect() as conn:
+                    sessions.authenticated(conn, token)
+                return self.reply({"message": "Selection cleared. History retained."})
+
+        match = re.fullmatch(r"/api/reports/([^/]+)(?:/(select|results|checkout|cancel|download))?", self.path)
+        if match:
+            report_id = uuid_value(match[1])
+            action = match[2]
+            if not post and not action:
+                return self.reply(app.summary(token, report_id))
+            if action == "results":
+                return self.reply(app.results(token, report_id, explicit=post))
+            if post and action == "select":
+                return self.reply(app.summary(token, report_id, select=True))
+            if post and action in ("checkout", "cancel"):
+                key = uuid_value(self.header("Idempotency-Key"))
+                if action == "cancel":
+                    return self.reply(app.cancel_checkout(token, report_id, key))
+                return self.reply(app.checkout(token, report_id, key))
+            if post and action == "download":
+                return self.reply(app.download(token, report_id), filename="repair.sql")
+        raise RequestError(404, "Not found.")
+
+
+def worker(maintenance, stop):
+    tick = 0
+    while not stop.wait(1):
+        tick += 1
+        try:
+            maintenance.run_once(audit=tick % 15 == 0)
+        except (RuntimeError, OSError, psycopg.Error):
+            print("Maintenance unavailable. Will retry.")
+            stop.wait(4)
+
+
+def payment_worker(payments, stop):
+    # Keep provider timeouts off the file maintenance thread.
+    while not stop.is_set():
+        try:
+            payments.run_once()
+        except (RuntimeError, OSError, psycopg.Error):
+            print("Payment reconciliation unavailable. Will retry.")
+        stop.wait(5)
+
+
+def start():
+    validate_config(CONFIG)
+    app = Reports(CONFIG)
+    app.maintenance.run_once(audit=True)
+    stop = threading.Event()
+    background = threading.Thread(target=worker, args=(app.maintenance, stop), daemon=True)
+    reconciliation = threading.Thread(target=payment_worker, args=(app.payments, stop), daemon=True)
+    delivery = threading.Thread(target=Fulfillment(app).run, args=(stop,), daemon=True)
+    delivery.start()
+    background.start()
+    reconciliation.start()
+    try:
+        with LocalServer(app, CONFIG["server"]["port"]) as server:
+            print(f"Website running at http://127.0.0.1:{server.server_port}")
+            server.serve_forever()
+    finally:
+        stop.set()
+        background.join()
+        reconciliation.join(timeout=5)
+        delivery.join(timeout=5)
+
+
+if __name__ == "__main__":
+    try:
+        start()
+    except KeyboardInterrupt:
+        pass
+    except RuntimeError as error:
+        raise SystemExit(str(error)) from None
+    except (OSError, psycopg.Error):
+        raise SystemExit("Startup failed. Check PostgreSQL, migrations, storage and listening port.") from None

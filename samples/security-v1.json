@@ -1,0 +1,11 @@
+{
+  "diagnostic_code": "security",
+  "diagnostic_version": 1,
+  "database_name": "DemoDB",
+  "checks": {
+    "public_write_access": true,
+    "excessive_owners": true,
+    "trustworthy_enabled": true,
+    "guest_access": false
+  }
+}

@@ -54,6 +54,26 @@
             color: #64748b;
         }
 
+        .layout > div { min-width: 0; }
+        #catalog, #selection, #reportTitle { overflow-wrap: anywhere; }
+        #catalog { row-gap: 0; }
+        #catalog h2 { margin: 0; color: #2563eb; font-size: 16px; }
+        #catalog h3, #selection h2 { margin: 6px 0; font-size: 20px; }
+        #catalog .card { display: flex; flex-direction: column; min-width: 0; }
+        .product { border-top: 1px solid #e2e8f0; padding-top: 12px; margin-top: 16px;
+                   display: flex; flex-direction: column; flex: 1; }
+        .product .muted { margin: 4px 0 18px; flex: 1; font-size: 14px; }
+        .contract { font: bold 13px/1.6 Consolas, monospace; color: #334155; }
+        .product button:hover { background: #1d4ed8; }
+        #selection { display: flex; justify-content: space-between; align-items: center;
+                     border-left: 4px solid #2563eb; gap: 16px; flex-wrap: wrap; }
+        #changeProduct, #historyAccess { width: auto; margin: 0; }
+        #historyAccess { display: block; margin: 0 auto; }
+        #catalogStatus:empty { margin: 0; }
+        #diagnosticName { overflow-wrap: anywhere; }
+        #reportId, #results { overflow-wrap: anywhere; }
+        #results { white-space: pre-wrap; margin-top: 12px; }
+        #uploadMessage { color: #334155; }
         .score {
             font-size: 56px;
             font-weight: bold;
@@ -179,6 +199,63 @@
             color: #64748b;
         }
 
+        [hidden] { display: none !important; }
+        select {
+            padding: 10px;
+            border: 1px solid #94a3b8;
+            border-radius: 6px;
+            background: white;
+            color: inherit;
+            font: inherit;
+            max-width: 100%;
+        }
+
+        #signIn {
+            width: min(100%, 460px);
+            margin: 5vh auto;
+        }
+
+        #signIn h2 { margin: 10px 0; font-size: 24px; }
+        #signIn label { display: block; font-size: 14px; font-weight: bold; margin-top: 22px; }
+        #signIn input {
+            display: block;
+            width: 100%;
+            margin: 8px 0;
+            font: 16px Arial, sans-serif;
+            padding: 12px;
+            border: 1px solid #94a3b8;
+            border-radius: 6px;
+            color: #1e293b;
+        }
+
+        #signIn #code {
+            font: bold 26px Consolas, monospace;
+            text-align: center;
+            letter-spacing: 0.42em;
+            padding-left: calc(12px + 0.42em);
+        }
+        #expiry { font-variant-numeric: tabular-nums; text-align: center; }
+        #authMessage { font-size: 14px; line-height: 1.5; margin-bottom: 0; }
+        #authMessage:empty { margin: 0; }
+        #recipient { color: #334155; overflow-wrap: anywhere; }
+        .alternatives, #account { display: flex; gap: 10px; align-items: center; }
+        .alternatives button { padding-inline: 6px; }
+        #account { justify-content: space-between; padding-block: 12px; }
+        #account > div, .historyRow { overflow-wrap: anywhere; min-width: 0; }
+        #verifiedEmail { display: block; margin-top: 4px; }
+        #reportList { max-height: 310px; overflow: auto; }
+        .historyRow { display: grid; gap: 5px; text-align: left; background: #f8fafc;
+            color: #1e293b; border: 1px solid #cbd5e1; padding: 12px; }
+        .historyRow:hover, .historyRow[aria-pressed="true"] { background: #eff6ff; border-color: #2563eb; }
+        .historyRow span { font-weight: normal; font-size: 13px; color: #475569; }
+        .historyRow:focus-visible { outline-offset: -3px; }
+        #logout { width: auto; margin: 0; flex-shrink: 0; }
+        :focus-visible { outline: 3px solid #2563eb; outline-offset: 3px; }
+        @media (max-width: 480px) {
+            body { margin: 0 auto; padding: 14px; }
+            .card { padding: 18px; }
+            h1 { font-size: 26px; }
+        }
     </style>
 </head>
 
@@ -186,51 +263,99 @@
 
     <h1>Database Paywall Demo</h1>
 
-    <p class="subtitle">
-        Anonymous sessions, temporary storage and secure access control.
-    </p>
+    <!-- local administration -->
+    <main id="customerView">
+    <label>Presentation
+        <select id="presentation" onchange="setPresentation(this.value)">
+            <option value="development">Development / demo</option>
+            <option value="preview">Production-style preview · sandbox only</option>
+        </select>
+    </label>
 
-    <div class="layout">
+    <p class="subtitle">Choose a fictional diagnostic. The SQL script and preview are free. Each repair is a separate Stripe sandbox purchase.</p>
+
+    <section id="browse" aria-label="Diagnostic catalog">
+        <div class="layout" id="catalog"></div>
+        <p role="status" id="catalogStatus">Loading diagnostics…</p>
+        <button class="secondary" id="historyAccess" onclick="showSignIn()" hidden>Sign in for report history</button>
+    </section>
+
+    <section class="card" id="selection" aria-labelledby="productName" hidden>
+        <div>
+            <div class="label">SELECTED DIAGNOSTIC</div>
+            <h2 id="productName"></h2>
+            <div id="productTerms" class="contract"></div>
+        </div>
+        <button class="secondary" id="changeProduct" onclick="changeProduct()">Change product</button>
+    </section>
+
+    <section class="card" id="signIn" aria-labelledby="authHeading" hidden>
+        <div class="label">CUSTOMER ACCESS</div>
+        <h2 id="authHeading">Sign in to run a diagnostic</h2>
+        <form id="emailForm" onsubmit="requestCode(); return false">
+            <p class="muted">New and returning customers use the same sign-in. We’ll email you a six-digit code.</p>
+            <label for="email">Email address</label>
+            <input type="email" id="email" autocomplete="email" required maxlength="254">
+            <button id="requestButton" disabled>Send verification code</button>
+        </form>
+        <form id="codeForm" onsubmit="verifyCode(); return false" hidden>
+            <p class="muted">Use the latest code for <strong id="recipient"></strong> in this browser.</p>
+            <label for="code">Six-digit verification code</label>
+            <input id="code" type="text" inputmode="numeric" autocomplete="one-time-code"
+                   pattern="[0-9]{6}" maxlength="6" required aria-describedby="expiry">
+            <div class="muted" id="expiry"></div>
+            <button id="verifyButton">Verify and sign in</button>
+            <div class="alternatives">
+                <button class="secondary" type="button" id="resend" onclick="requestCode()">Resend code</button>
+                <button class="secondary" type="button" id="change" onclick="changeEmail()">Change email</button>
+            </div>
+        </form>
+        <p id="authMessage" role="status">Checking access…</p>
+    </section>
+
+    <div id="account" class="card" hidden>
+        <div>
+            <strong id="identity"></strong>
+            <span class="muted" id="verifiedEmail"></span>
+        </div>
+        <button class="secondary" id="logout" onclick="signOut()">Sign out</button>
+    </div>
+
+    <div class="layout" id="workflow" hidden>
 
         <!-- CUSTOMER SIDE -->
         <div>
 
             <div class="card">
-                <div class="label">CUSTOMER EXPERIENCE</div>
-                <h2>Database Diagnostics</h2>
+                <div id="diagnosticActions" hidden>
+                    <div class="label">FREE DIAGNOSTIC</div>
+                    <h2 id="diagnosticName"></h2>
+                    <p class="muted">
+                        Run the demonstration script locally and save its output as UTF-8 JSON,
+                        or use the matching sample. Upload only fictional data.
+                    </p>
+                    <button class="secondary" id="getDiagnostic" onclick="downloadDiagnostic()">
+                        Download Free Diagnostic Script
+                    </button>
+                    <input type="file" id="outputFile" accept=".json" onchange="uploadFile()" hidden>
+                    <button id="uploadButton" onclick="document.getElementById('outputFile').click()">
+                        Upload Diagnostic Output
+                    </button>
+                </div>
 
-                <p class="muted">
-                    Download our free diagnostic script and run it
-                    in your own database environment.
-
-                    Upload the resulting diagnostic output to receive
-                    a free health assessment. No account required.
-
-                    For this demo, use the supplied sample JSON file.
-                </p>
-
-                <button class="secondary"
-                        onclick="window.location.href='/api/diagnostic'">
-                    Download Free Diagnostic Script
-                </button>
-
-                <input type="file"
-                       id="outputFile"
-                       accept=".json"
-                       onchange="uploadFile()"
-                       hidden>
-                
-                <button onclick="document.getElementById('outputFile').click()">
-                    Upload Diagnostic Output
-                </button>
-
-                <p class="muted" id="uploadMessage"></p>
+                <p class="muted" id="uploadMessage" role="status"></p>
+                <button class="secondary" id="retry" onclick="sendUpload()" hidden>Retry Upload</button>
+                <h2 id="historyHeading">Report History</h2>
+                <p id="historyStatus" class="muted" role="status">Loading reports...</p>
+                <div id="reportList" role="group" aria-labelledby="historyHeading"></div>
+                <button class="secondary" onclick="newDiagnostic()">New Diagnostic</button>
             </div>
 
             <div class="card">
                 <div class="label">FREE PREVIEW</div>
 
-                <h2>Database Health Report</h2>
+                <h2 id="reportTitle">Database Health Report</h2>
+                <div class="contract" id="reportTerms"></div>
 
                 <div class="score" id="score">--</div>
 
@@ -244,14 +369,16 @@
                     <strong id="warnings">--</strong>
                 </div>
 
-                <h2 id="reportStatus">No report generated</h2>
+                <h2 id="reportStatus" role="status">No report generated</h2>
+                <p class="muted">Stripe sandbox only. Use test cards. No real money is charged.</p>
+                <p id="checkoutMessage" role="status"></p>
 
                 <button class="green" id="payButton"
                         onclick="pay()" disabled>
-                    Unlock Report - $50 (Simulated)
+                    Purchase Repair
                 </button>
 
-                <button class="secondary" onclick="getResults()">
+                <button class="secondary" id="resultsButton" onclick="getResults()" disabled>
                     Attempt to Access Private Results
                 </button>
 
@@ -269,12 +396,13 @@
         <div>
 
             <div class="card">
+                <div id="technicalDetails">
                 <div class="label">LIVE BACKEND VISUALIZATION</div>
 
-                <h2>Temporary Report Storage</h2>
+                <h2>Report Storage</h2>
 
                 <div class="row">
-                    <span>Anonymous session</span>
+                    <span>Verified customer</span>
                     <strong id="session">None</strong>
                 </div>
 
@@ -285,7 +413,7 @@
 
                 <div class="row">
                     <span>Storage location</span>
-                    <strong>Memory + Filesystem</strong>
+                    <strong>PostgreSQL + Filesystem</strong>
                 </div>
 
                 <div class="row">
@@ -298,30 +426,25 @@
                     <strong id="scriptStored">No</strong>
                 </div>
 
-               
-                <!-- Show the customer which physical files are currently
-                sitting in our backend storage folders. -->
 
                 <h2>Physical File Storage</h2>
 
                 <div class="file-tree">
 
                     <div class="folder-name">
-                        📁 storage/
+                        Files for this report
                     </div>
 
                     <div class="folder-group">
 
                         <div class="folder-name">
-                            📁 diagnostic_scripts/
+                            Selected diagnostic
                         </div>
 
-                        <div class="file-entry">
-                            📄 diagnostic.sql
-                        </div>
+                        <div class="file-entry" id="diagnosticFile">No selection</div>
 
                         <div class="file-status" id="diagnosticFileStatus">
-                            Checking...
+                            No selection
                         </div>
 
                     </div>
@@ -329,7 +452,7 @@
                     <div class="folder-group">
 
                         <div class="folder-name">
-                            📁 uploads/
+                            Original upload
                         </div>
 
                         <div class="file-entry" id="uploadFilename">
@@ -345,7 +468,7 @@
                     <div class="folder-group">
 
                         <div class="folder-name">
-                            📁 repair_scripts/
+                            Generated repair
                         </div>
 
                         <div class="file-entry" id="repairFilename">
@@ -362,6 +485,14 @@
 
 
                 <div class="row">
+                    <span>Payment provider</span>
+                    <strong id="provider">--</strong>
+                </div>
+                <div class="row">
+                    <span>Report price</span>
+                    <strong id="reportPrice">--</strong>
+                </div>
+                <div class="row">
                     <span>Payment status</span>
                     <strong id="paid">--</strong>
                 </div>
@@ -371,24 +502,16 @@
                     <strong id="access">Denied</strong>
                 </div>
 
-                <h2>Automatic Deletion</h2>
-
-                <div class="timer" id="timer">--:--</div>
-
-                <div class="progress">
-                    <div id="progressBar"></div>
                 </div>
-
-                <p class="muted" id="storageMessage">
-                    Waiting for a report to be generated.
-                </p>
-
-                <button class="secondary" onclick="resetDemo()">
-                    Delete Report / Reset Demo
-                </button>
+                <div id="countdown" hidden>
+                    <h2>Time Left to Start Checkout</h2>
+                    <div class="timer" id="timer"></div>
+                    <div class="progress"><div id="progressBar"></div></div>
+                </div>
+                <p class="muted" id="storageMessage">Choose a report or upload a sample.</p>
             </div>
 
-            <div class="card">
+            <div class="card" id="inspector">
                 <div class="label">API INSPECTOR</div>
 
                 <h2>Backend Response</h2>
@@ -405,301 +528,598 @@
     </div>
 
 
+    </main>
     <script>
 
-        let previouslyStored = false;
+        const el = id => document.getElementById(id);
+        function setPresentation(value) {
+            const preview = value === "preview";
+            el("technicalDetails").hidden = el("inspector").hidden = preview;
+            el("workflow").style.gridTemplateColumns = preview ? "1fr" : "";
+        }
+
+        const setText = (id, value) => { el(id).textContent = value; };
+        let selected = null;
         let busy = false;
+        let revision = 0;
+        let pendingUpload = null;
+        let paymentKey = null;
+        let currentReport = null;
+        let returning = null;
+        if (window.location.pathname === "/checkout-return") {
+            returning = /^#(success|cancel)\/([a-f0-9-]{36})(?:\/([a-f0-9-]{36}))?$/.exec(window.location.hash);
+            window.history.replaceState(null, "", "/");
+        }
+        let lastHistory = "";
 
-        function setText(id, value) {
-            document.getElementById(id).textContent = value;
+        let customer = null;
+        let expiresAt = 0;
+        let resendAt = 0;
+        let checking = true;
+        let product = null;
+        let catalogRevision = 0;
+
+        const price = item => item.currency + " " + (item.price_minor / 100).toFixed(2);
+        const reference = item => item.code + "-v" + item.version;
+        const terms = item => "Version " + item.version + " · Repair " + price(item);
+
+        function element(tag, text, className = "") {
+            const node = document.createElement(tag);
+            node.textContent = text;
+            node.className = className;
+            return node;
         }
 
-        function showResponse(endpoint, status, data) {
-            setText(
-                "response",
-                endpoint + "\nHTTP " + status + "\n\n" +
-                JSON.stringify(data, null, 2)
-            );
+        function showSignIn() {
+            if (customer !== null) return;
+            el("signIn").hidden = false;
+            el("historyAccess").hidden = true;
+            (el("codeForm").hidden ? el("email") : el("code")).focus();
         }
-        
-        // Take the file selected by the customer and send
-        // its actual contents to our backend.
-        async function uploadFile() {
 
-            const file = document.getElementById("outputFile").files[0];
+        function displayProduct(item) {
+            product = item;
+            el("browse").hidden = !!item;
+            el("selection").hidden = el("diagnosticActions").hidden = !item;
+            setText("productName", item?.name ?? "");
+            setText("productTerms", item ? terms(item) : "");
+            setText("diagnosticName", item ? reference(item) + ".sql" : "");
+            setText("diagnosticFile", item ? reference(item) + ".sql" : "No selection");
+            setText("diagnosticFileStatus", item ? "Integrity checked on request" : "");
+            // The URL fragment contains only a public product code and version.
+            window.history.replaceState(null, "", item ? "#" + reference(item) : window.location.pathname);
+        }
 
-            // Make sure the customer selected a file first.
-            if (!file) {
-                setText("uploadMessage", "Please select a file.");
-                return;
+        function selectProduct(item) {
+            if (busy) return;
+            clearPendingUpload();
+            choose("");
+            setText("uploadMessage", "");
+            displayProduct(item);
+            if (customer === null) showSignIn();
+            else el("getDiagnostic").focus();
+        }
+
+        function categoryCard(category) {
+            const card = element("section", "", "card");
+            card.append(element("h2", category.name));
+            if (category.description) card.append(element("p", category.description, "muted"));
+            for (const item of category.products) {
+                const section = element("div", "", "product");
+                const select = element("button", "Select diagnostic");
+                select.setAttribute("aria-label", "Select " + item.name);
+                select.onclick = () => selectProduct(item);
+                section.append(element("h3", item.name), element("p", item.description, "muted"),
+                               element("div", terms(item), "contract"), select);
+                card.append(section);
             }
+            return card;
+        }
 
-            document.getElementById("outputFile").value = "";
-
-            setText("uploadMessage", "Uploading file...");
-
+        async function loadCatalog() {
+            const revision = ++catalogRevision;
+            el("catalog").replaceChildren();
+            setText("catalogStatus", "Loading diagnostics…");
             try {
-
-                // Send the actual file contents to server.py.
-                const response = await fetch("/api/upload", {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json"
-                    },
-                    body: file
-                });
-
-                const data = await response.json();
-
-                // Display what the backend returned.
-                showResponse("/api/upload", response.status, data);
-
-                if (response.ok) {
-
-                    setText("results", "");
-
-                    document.getElementById("downloadButton").hidden = true;
-
-                    setText("uploadMessage", data.message);
-
-                    // Refresh frontend with newly generated report
-                    await updateStatus();
-                } else {
-                    setText("uploadMessage", data.error);
+                const data = await request("/api/catalog", {post: false, inspect: false});
+                if (revision !== catalogRevision) return;
+                el("catalog").replaceChildren(...data.categories.map(categoryCard));
+                setText("catalogStatus", data.categories.length ? "" : "No diagnostics are currently available.");
+                const saved = window.location.hash.slice(1);
+                if (saved) {
+                    const match = data.categories.flatMap(c => c.products).find(p => reference(p) === saved);
+                    displayProduct(match || null);
+                    if (!match) setText("catalogStatus", "This version is unavailable. Choose a current diagnostic.");
                 }
+            } catch {
+                if (revision === catalogRevision) setText("catalogStatus", "Could not load diagnostics. Reload to retry.");
+            }
+        }
 
+        function changeProduct() {
+            if (busy) return;
+            clearPendingUpload();
+            choose("");
+            setText("uploadMessage", "");
+            displayProduct(null);
+            return loadCatalog();
+        }
+
+        function clearCustomer() {
+            ++revision;
+            customer = null;
+            choose(null);
+            clearPendingUpload();
+            el("outputFile").value = "";
+            lastHistory = "";
+            setText("verifiedEmail", "");
+            setText("historyStatus", "Loading reports...");
+            el("reportList").replaceChildren();
+            el("workflow").hidden = el("account").hidden = true;
+            el("signIn").hidden = !product;
+            el("historyAccess").hidden = !!product;
+            for (const id of ["timer", "uploadMessage", "identity"]) setText(id, "");
+            el("progressBar").style.width = "0";
+        }
+
+        function changeEmail() {
+            el("code").value = "";
+            el("codeForm").hidden = true;
+            el("emailForm").hidden = false;
+            setText("recipient", "");
+            setText("authHeading", "Sign in to run a diagnostic");
+            setText("authMessage", "");
+            expiresAt = resendAt = 0;
+            el("email").focus();
+        }
+
+        function signedOut(message) {
+            clearCustomer();
+            el("email").value = "";
+            if (message) showSignIn();
+            changeEmail();
+            setText("authMessage", message);
+        }
+
+        function showCode(data) {
+            el("signIn").hidden = false;
+            el("historyAccess").hidden = true;
+            if (data.email) el("email").value = data.email;
+            setText("recipient", el("email").value);
+            setText("authHeading", "Check your email");
+            setText("authMessage", data.uncertain
+                ? "Delivery is uncertain. If your code arrives, enter it here. Check spam before resending."
+                : "");
+            el("emailForm").hidden = true;
+            el("codeForm").hidden = false;
+            el("code").value = "";
+            expiresAt = Date.now() + data.expires_in * 1000;
+            resendAt = Date.now() + data.resend_in * 1000;
+            el("code").focus();
+            updateControls();
+        }
+
+        function updateControls() {
+            el("payButton").disabled = busy || !canCheckout(currentReport);
+            for (const id of ["changeProduct", "getDiagnostic", "uploadButton"]) el(id).disabled = busy;
+            el("requestButton").disabled = checking || busy;
+            el("email").readOnly = busy;
+            el("logout").disabled = busy;
+            if (el("codeForm").hidden) return;
+            const seconds = end => Math.max(0, Math.ceil((end - Date.now()) / 1000));
+            const left = seconds(expiresAt);
+            const wait = seconds(resendAt);
+            el("verifyButton").disabled = busy || !left;
+            el("change").disabled = busy;
+            el("resend").disabled = busy || wait > 0;
+            el("code").readOnly = busy;
+            if (!left) el("code").value = "";
+            setText("expiry", left ? "Code expires in " + Math.floor(left / 60) + ":" +
+                String(left % 60).padStart(2, "0") : "Code expired. Request a new one.");
+            setText("resend", wait ? "Resend in " + wait + "s" : "Resend code");
+        }
+
+        const authRequest = (name, fields) => request("/api/auth/" + name, {
+            inspect: false, post: name !== "pending", file: fields && JSON.stringify(fields)
+        });
+
+        async function signInAction(message, run) {
+            if (busy || checking) return;
+            busy = true;
+            ++revision;
+            updateControls();
+            setText("authMessage", message);
+            try {
+                await run();
             } catch (error) {
-                setText("uploadMessage", "Upload failed.");
+                setText("authMessage", error.status ? error.message :
+                    "Connection lost. Reload to check your sign-in before requesting another code.");
+            } finally {
+                busy = false;
+                updateControls();
             }
         }
-        
-        // Update our folder visualization using actual information
-        // returned by the backend rather than hardcoded values.
-        function updateFileVisualization(data) {
 
-            setText(
-                "diagnosticFileStatus",
-                data.diagnostic_exists
-                    ? "Available for free download"
-                    : "Diagnostic script missing"
-            );
-
-            // Display the customer's uploaded file if it exists.
-            setText(
-                "uploadFilename",
-                data.upload_exists
-                    ? "📄 " + data.upload_filename
-                    : "Empty"
-            );
-
-            setText(
-                "uploadFileStatus",
-                data.upload_exists
-                    ? "Stored on backend | " + data.upload_size + " bytes"
-                    : "No active upload"
-            );
-
-            // Display the generated repair script without exposing
-            // its contents before the customer pays.
-            setText(
-                "repairFilename",
-                data.repair_exists
-                    ? "📄 " + data.repair_filename
-                    : "Empty"
-            );
-
-            setText(
-                "repairFileStatus",
-                data.repair_exists
-                    ? (data.paid
-                        ? "Unlocked | " + data.repair_size + " bytes"
-                        : "Locked behind paywall | " + data.repair_size + " bytes")
-                    : "No repair script stored"
-            );
+        function requestCode() {
+            if (!el("codeForm").hidden && Date.now() < resendAt) return;
+            return signInAction("Sending code…", async () => {
+                el("code").value = "";
+                await authRequest("start");
+                showCode(await authRequest("request", {email: el("email").value}));
+            });
         }
 
-        // Retrieve actual backend storage status
-        async function updateStatus() {
-
-            const response = await fetch("/api/status", {
-                cache: "no-store"
+        function verifyCode() {
+            if (Date.now() >= expiresAt) return;
+            return signInAction("Verifying…", async () => {
+                const fields = {email: el("email").value, code: el("code").value};
+                el("code").value = "";
+                await authRequest("verify", fields);
+                el("email").value = "";
+                setText("recipient", "");
+                el("codeForm").hidden = true;
+                await refresh();
             });
+        }
 
-            const data = await response.json();
-            updateFileVisualization(data);
+        async function signOut() {
+            if (busy) return;
+            busy = true;
+            ++revision;
+            updateControls();
+            try {
+                await authRequest("logout");
+                signedOut("Signed out. Verify your email to return to your reports.");
+            } catch {
+                setText("uploadMessage", "Sign-out could not be confirmed. Please try again.");
+            } finally {
+                busy = false;
+                updateControls();
+            }
+        }
 
-            if (!data.stored) {
+        function choose(id) {
+            selected = id;
+            paymentKey = null;
+            setText("checkoutMessage", "");
+            setText("results", "");
+            setText("response", "Waiting for request…");
+            render(null);
+        }
 
-                if (previouslyStored) {
-                    showResponse("/api/status", response.status, data);
-                }
+        function canCheckout(report) {
+            return report && !report.paid && (report.purchasable || report.payment_status === "open");
+        }
 
-                setText("session", "None");
-                setText("reportId", "None");
-                setText("stored", "No");
-                setText("scriptStored", "No");
-                setText("paid", "--");
-                setText("access", "Denied");
-                setText("timer", "00:00");
-                setText("score", "--");
-                setText("critical", "--");
-                setText("warnings", "--");
+        function render(report) {
+            currentReport = report;
+            const paid = report?.paid;
+            const files = report?.files || {};
+            setText("session", customer ?? "Signed out");
+            setText("reportId", report?.report_id ?? "None");
+            setText("stored", report ? "Yes" : "No");
+            setText("scriptStored", files.repair === "available" ? "Yes" : "No");
+            setText("provider", report ? (report.provider === "simulated" ? "Legacy simulation" : "Stripe sandbox") : "--");
+            setText("reportPrice", report ? price(report) : "--");
+            setText("paid", report ? (paid ? "Confirmed" : report.payment_status || "Unpaid") : "--");
+            setText("access", paid ? "Granted" : "Denied");
+            setText("reportTitle", report?.product_name ?? "Database Health Report");
+            setText("resultsButton", paid ? "View Private Results" : "Attempt to Access Private Results");
+            setText("reportTerms", report ? "Version " + report.diagnostic_version + " · Repair " + price(report) : "");
+            const label = report?.reserved ? (report.payment_status === "open" ? "Resume Checkout" : "Checking payment") : "Purchase Repair";
+            setText("payButton", paid ? "Purchased" : report ? label + " — " + price(report) : label);
+            setText("score", report ? report.health_score + "/100" : "--");
+            setText("critical", report?.critical_issues ?? "--");
+            setText("warnings", report?.warnings ?? "--");
+            setText("uploadFilename", report ? "Diagnostic JSON" : "Empty");
+            setText("repairFilename", report ? "Repair SQL" : "Empty");
+            setText("uploadFileStatus", files.upload ?? "No selection");
+            setText("repairFileStatus", files.repair ?? "No selection");
+            el("payButton").disabled = busy || !canCheckout(report);
+            el("resultsButton").disabled = !report;
+            el("downloadButton").hidden = !paid || files.repair !== "available";
+            el("countdown").hidden = !report?.purchasable;
+            if (report?.purchasable) {
+                const left = report.seconds_remaining;
+                const pad = n => String(n).padStart(2, "0");
+                setText("timer", pad(Math.floor(left / 60)) + ":" + pad(left % 60));
+                el("progressBar").style.width = (left / report.expiry_duration_seconds * 100) + "%";
+            }
+            let status = "No report selected";
+            let message = "Choose a report or upload a sample.";
+            if (paid) {
+                setText("checkoutMessage", report.provider === "simulated"
+                    ? "Historical simulated purchase." : "Stripe sandbox payment confirmed. View your private results below.");
+                status = files.repair === "available" ? "Report unlocked" : "Paid · repair unavailable";
+                message = "Purchased findings stay unlocked. Paid files have no expiration.";
+            } else if (report?.reserved) {
+                status = report.payment_status === "cancelling" ? "Confirming cancellation" : "Payment confirmation pending";
+                message = "Both files are protected while Stripe confirms the outcome. Private results stay locked.";
+                if (report.payment_issue === "card_failed") message += " Card declined. Resume to retry.";
+                if (report.payment_status === "uncertain") message += " Stripe is unavailable or the payment needs review. We’ll retry automatically.";
+            } else if (["cancelled", "expired"].includes(report?.payment_status)) {
+                status = report.payment_status === "cancelled" ? "Checkout cancelled" : "Checkout expired";
+                message = report.purchasable ? "You can start again before the original deadline."
+                    : "The purchase window has closed. Upload a new sample to purchase.";
+            } else if (report?.seconds_remaining === 0) {
+                status = "Purchase window expired";
+                message = "The preview stays in history. Unpaid files expire separately. Upload again to purchase.";
+            } else if (report?.purchasable) {
+                status = report.payment_issue === "stripe_rejected" ? "Checkout rejected. You can try again." : "Report locked";
+                message = "Start Checkout before time runs out to protect both files. Your preview stays in history.";
+            } else if (report) {
+                status = report.publication === "ready" ? "Files unavailable" : "File publication incomplete";
+                message = "Purchase blocked. Check back after recovery or upload a new sample.";
+            }
+            setText("reportStatus", status);
+            setText("storageMessage", message);
+        }
 
-                setText(
-                    "reportStatus",
-                    previouslyStored
-                        ? "Report deleted"
-                        : "No report generated"
-                );
-
-                setText(
-                    "storageMessage",
-                    "No report or repair script remains in temporary storage."
-                );
-
-                document.getElementById("progressBar").style.width = "0%";
-                document.getElementById("payButton").disabled = true;
-                document.getElementById("downloadButton").hidden = true;
-
-                setText("results", "");
-                previouslyStored = false;
-
+        function showError(error) {
+            if (error.status === 401) {
+                signedOut("Your session ended. Verify your email to continue.");
                 return;
             }
-
-            previouslyStored = true;
-
-            setText("session", data.session_id);
-            setText("reportId", data.report_id);
-            setText("stored", "Yes");
-            setText("scriptStored", data.repair_exists ? "Yes" : "No");
-            setText("paid", data.paid ? "Paid" : "Unpaid");
-            setText("access", data.paid ? "Granted" : "Denied");
-
-            setText("score", data.health_score + "/100");
-            setText("critical", data.critical_issues);
-            setText("warnings", data.warnings);
-
-            setText(
-                "reportStatus",
-                data.paid ? "Report unlocked" : "Report locked"
-            );
-
-            document.getElementById("payButton").disabled = data.paid;
-
-            const minutes = Math.floor(data.seconds_remaining / 60);
-            const seconds = data.seconds_remaining % 60;
-
-            setText(
-                "timer",
-                String(minutes).padStart(2, "0") + ":" +
-                String(seconds).padStart(2, "0")
-            );
-
-            const maximum = data.paid ? 300 : 60;
-
-            document.getElementById("progressBar").style.width =
-                (data.seconds_remaining / maximum * 100) + "%";
-
-            setText(
-                "storageMessage",
-                data.paid
-                    ? "Payment confirmed. Report retained for download."
-                    : "Unpaid report will be automatically deleted when the timer expires."
-            );
+            const message = error.status ? error.message : "Unable to reach the server. Please retry.";
+            setText("uploadMessage", message + (el("retry").hidden ? "" :
+                " Changing products clears this retry. Saved reports stay in history."));
         }
 
-        // Attempt to retrieve protected information
-        async function getResults() {
-
-            const response = await fetch("/api/results", {
-                cache: "no-store"
+        async function request(path, {post = true, file, key, download, diagnostic, inspect = true} = {}) {
+            const headers = {};
+            if (post) headers["X-Demo-Action"] = "explicit";
+            if (key) headers["Idempotency-Key"] = key;
+            if (diagnostic) {
+                headers["X-Diagnostic-Product"] = diagnostic.code;
+                headers["X-Diagnostic-Version"] = String(diagnostic.version);
+            }
+            if (path === "/api/upload") headers["X-Demo-Customer"] = String(customer);
+            if (file) headers["Content-Type"] = "application/json";
+            const response = await fetch(path, {
+                method: post ? "POST" : "GET", headers, body: file, cache: "no-store"
             });
-
+            if (response.ok && download) {
+                const link = document.createElement("a");
+                link.href = URL.createObjectURL(await response.blob());
+                link.download = download;
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+                return;
+            }
             const data = await response.json();
-
-            showResponse("/api/results", response.status, data);
-
-            if (response.ok) {
-
-                setText(
-                    "results",
-                    data.issues.join("\n\n")
-                );
-
-                document.getElementById("results").style.whiteSpace =
-                    "pre-wrap";
-
-                document.getElementById("downloadButton").hidden = false;
-
-            } else {
-
-                setText("results", data.error);
-                document.getElementById("downloadButton").hidden = true;
-
-            }
+            if (inspect) setText("response", path + "\nHTTP " + response.status + "\n\n" + JSON.stringify(data, null, 2));
+            if (!response.ok) throw Object.assign(new Error(data.error), {status: response.status});
+            return data;
         }
 
-        // Simulated payment
-        async function pay() {
+        function historyRow(report, title) {
+            const row = element("button", "", "historyRow");
+            row.setAttribute("aria-pressed", String(report.report_id === selected));
+            const date = new Date(report.created_at).toLocaleString();
+            const score = report.health_score + "/100";
+            const purchased = report.confirmed_at ? " | Paid " + new Date(report.confirmed_at).toLocaleDateString() : "";
+            row.append(element("strong", title),
+                element("span", date + " | " + report.report_id.slice(0, 8)),
+                element("span", "Score " + score + " | " + price(report) + purchased));
+            row.onclick = async () => {
+                if (busy) return;
+                await selectReport(report.report_id);
+                el("reportStatus").scrollIntoView?.({block: "center"});
+            };
+            return row;
+        }
 
-            busy = true;
-
+        async function refresh() {
+            let version = ++revision;
             try {
-                const response = await fetch("/api/pay", {
-                    method: "POST"
-                });
-
-                const data = await response.json();
-
-                showResponse("/api/pay", response.status, data);
-
-                await updateStatus();
-
-                if (response.ok) {
-                    await getResults();
+                const data = await request("/api/status", {post: false, inspect: false});
+                if (version !== revision) return;
+                if (customer !== data.customer_id) {
+                    clearCustomer();
+                    version = revision;
+                    const account = await request("/api/account", {post: false, inspect: false});
+                    if (version !== revision) return;
+                    if (account.customer_id !== data.customer_id) throw new Error("Account changed.");
+                    customer = data.customer_id;
+                    setText("verifiedEmail", "Verified email | " + account.email);
+                    setText("identity", "Customer #" + customer);
+                    setText("response", JSON.stringify({authenticated: true, customer_id: customer}, null, 2));
+                    el("workflow").hidden = el("account").hidden = false;
+                    el("signIn").hidden = true;
+                    el("historyAccess").hidden = true;
                 }
-            } finally {
-                busy = false;
-            }
-        }
-
-        // Request the actual repair file from the backend. The server checks payment before allowing the download
-        function downloadScript() {
-            window.location.href = "/api/download";
-        }
-        
-
-        // Delete the customer's report
-        async function resetDemo() {
-
-            busy = true;
-
-            try {
-                const response = await fetch("/api/reset", {
-                    method: "POST"
+                const reports = data.reports;
+                const landing = returning;
+                if (landing) {
+                    returning = null;
+                    choose(landing[2]);
+                }
+                if (selected === null) selected = product ? "" : reports[0]?.report_id || "";
+                let report = reports.find(r => r.report_id === selected);
+                if (selected && !report) choose("");
+                if (report?.reserved && landing?.[1] === "cancel" && landing[3]) {
+                    setText("checkoutMessage", "Checking cancellation with Stripe…");
+                    const before = revision;
+                    try {
+                        const checked = await request(route("cancel"), {key: landing[3], inspect: false});
+                        if (before !== revision) return;
+                        report = checked;
+                        reports[reports.findIndex(r => r.report_id === selected)] = report;
+                        setText("checkoutMessage", "");
+                    } catch (error) {
+                        if (before !== revision) return;
+                        if (error.status === 401) return showError(error);
+                        setText("checkoutMessage", "Cancellation unconfirmed. Check the payment status before retrying.");
+                    }
+                }
+                const titles = reports.map(r => {
+                    const state = r.paid ? (r.provider === "simulated" ? "Paid (simulation)" : "Paid") :
+                        r.reserved ? (r.payment_status === "open" ? "Pending - resume Checkout" : "Pending") :
+                        !r.seconds_remaining ? "Expired" : r.purchasable ? "Unpaid" : "Unavailable";
+                    return r.product_name + " v" + r.diagnostic_version + " · " + state;
                 });
-
-                const data = await response.json();
-
-                await updateStatus();
-
-                showResponse("/api/reset", response.status, data);
-            } finally {
-                busy = false;
+                setText("historyStatus", reports.length ?
+                    "Select a report to review findings and purchase options." :
+                    "No reports yet. Choose a diagnostic and upload its results to get started.");
+                const signature = JSON.stringify([selected, titles, reports.map(r =>
+                    [r.report_id, r.created_at, r.confirmed_at, r.health_score, r.price_minor, r.currency])]);
+                if (signature !== lastHistory) {
+                    el("reportList").replaceChildren(...reports.map((r, i) => historyRow(r, titles[i])));
+                    lastHistory = signature;
+                }
+                if (report && (landing || currentReport?.payment_status !== report.payment_status && currentReport?.reserved)) {
+                    setText("response", JSON.stringify(report, null, 2));
+                }
+                render(report);
+            } catch (error) {
+                if (version === revision) {
+                    if (checking && error.status === 401) {
+                        signedOut(returning ? "Verify your email to return to your purchase." : "");
+                        try {
+                            const data = await authRequest("pending");
+                            if (data.email) showCode(data);
+                        } catch {
+                            showSignIn();
+                            setText("authMessage", "Cannot check for a pending code. Reload to retry.");
+                        }
+                    } else if (customer === null) {
+                        signedOut("Could not load your account. Reload this page to try again.");
+                    } else {
+                        setText("historyStatus", "Could not update reports. Retrying automatically.");
+                        render(null);
+                        showError(error);
+                    }
+                }
             }
         }
 
-        // Poll the backend every second
-        setInterval(async () => {
-            if (!busy) {
-                await updateStatus();
+        async function action(run) {
+            if (busy || customer === null) return;
+            busy = true;
+            ++revision;
+            updateControls();
+            setText("uploadMessage", "");
+            try {
+                await run();
+            } catch (error) {
+                showError(error);
+            } finally {
+                if (customer !== null) await refresh();
+                busy = false;
+                updateControls();
             }
-        }, 1000);
+        }
 
-        updateStatus();
+        function uploadFile() {
+            const file = el("outputFile").files[0];
+            el("outputFile").value = "";
+            if (!file || !product || busy || customer === null) return;
+            pendingUpload = {file, key: crypto.randomUUID(), diagnostic: product};
+            return sendUpload();
+        }
 
+        function clearPendingUpload() {
+            pendingUpload = null;
+            el("retry").hidden = true;
+        }
+
+        function sendUpload() {
+            if (!pendingUpload) return;
+            return action(async () => {
+                el("retry").hidden = true;
+                let data;
+                try {
+                    data = await request("/api/upload", pendingUpload);
+                } catch (error) {
+                    if (!error.status || error.status >= 500 || [408, 429].includes(error.status)) {
+                        el("retry").hidden = false;
+                    } else {
+                        clearPendingUpload();
+                        if ([400, 411, 413, 415, 422].includes(error.status)) {
+                            error.message += " Correct the file or select another JSON file.";
+                        } else if (error.status === 409) {
+                            error.message += " Check your history or select another file.";
+                        }
+                    }
+                    throw error;
+                }
+                clearPendingUpload();
+                const response = el("response").textContent;
+                choose(data.report_id);
+                setText("response", response);
+                setText("uploadMessage", data.message);
+            });
+        }
+
+        function downloadDiagnostic() {
+            if (!product) return;
+            return action(() => request("/api/diagnostic", {
+                diagnostic: product, download: reference(product) + ".sql"
+            }));
+        }
+
+        function newDiagnostic() {
+            return action(async () => {
+                clearPendingUpload();
+                choose("");
+                await request("/api/reset");
+                setText("uploadMessage", "History retained. Upload another diagnostic output.");
+            });
+        }
+
+        function selectReport(id) {
+            if (!id) return newDiagnostic();
+            return action(async () => {
+                choose(id);
+                await request("/api/reports/" + id + "/select");
+            });
+        }
+
+        const route = name => "/api/reports/" + selected + "/" + name;
+
+        async function findings(explicit) {
+            setText("results", "");
+            const data = await request(route("results"), {post: explicit});
+            setText("results", data.issues.join("\n\n") || "No issues found.");
+        }
+
+        function getResults() {
+            action(() => findings(true));
+        }
+
+        function pay() {
+            if (busy || !canCheckout(currentReport)) return;
+            return action(async () => {
+                paymentKey ??= crypto.randomUUID();
+                setText("checkoutMessage", "Opening Stripe Checkout…");
+                try {
+                    const result = await request(route("checkout"), {key: paymentKey, inspect: false});
+                    setText("response", JSON.stringify({provider: "stripe", report_id: selected,
+                        price: price(currentReport), checkout: result.url ? "open" : "checking"}, null, 2));
+                    if (result.url?.startsWith("https://checkout.stripe.com/")) {
+                        window.location.assign(result.url);
+                    } else {
+                        setText("checkoutMessage", "Checking payment status…");
+                    }
+                } catch (error) {
+                    if (error.status === 409) paymentKey = null;
+                    setText("checkoutMessage", error.status ? error.message : "Connection lost. Check history before retrying.");
+                    throw error;
+                }
+            });
+        }
+
+        function downloadScript() {
+            return action(() => request(route("download"), {download: "repair-" + selected + ".sql"}));
+        }
+
+        async function poll() {
+            if (!busy && (checking || customer !== null)) await refresh();
+            checking = false;
+            updateControls();
+            setTimeout(poll, 1000);
+        }
+        loadCatalog().then(poll);
     </script>
-
 </body>
 </html>
