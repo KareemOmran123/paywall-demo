@@ -13,7 +13,7 @@ every milestone. See [README_V2.md](README_V2.md) for what runs today.
 | 4. Brevo email infrastructure | **Merged and functionally accepted** | Work in `9091642`, merged in `c918834`. Owner confirmed live delivery and reconciliation. 301 automated checks passed |
 | 5. Customer registration, email verification and authentication | **Merged and functionally accepted** | Work in `1f883eb`, merged in `7114413`. 367 distinct automated checks and 11/11 owner browser tests passed |
 | 6. Product management, diagnostic categories and script versioning | **Accepted by the owner** | Owner applied migration 005 to development, confirmed all 13 tables and completed browser acceptance. 449 distinct automated checks passed |
-| 7. Stripe payment integration and payment lifecycle | Planned | Stripe test account setup and confirmation required |
+| 7. Stripe payment integration and payment lifecycle | **Compatibility fix, acceptance pending** | Owner applied 006. Migration 007, rejected-attempt recovery, browser retest and architect review pending |
 | 8. Customer dashboard, report history and fulfillment | Planned | Depends on ownership and payment history |
 | 9. Local administration and view management | Planned | Local settings, catalog management and customer or development views |
 | 10. Final integration, end-to-end testing and V2 completion | Planned | Local acceptance and sign-off |
@@ -79,8 +79,10 @@ to apply when Milestone 5 transfers ownership to a verified customer.
 | Original uploaded JSON file and generated repair SQL file | Retain indefinitely | Delete only these two physical files after the unpaid file deadline |
 
 The `reports.unpaid_expiry_seconds` setting in `config.json` controls only
-the unpaid file deadline (default 60 seconds). Confirm payment state before
-cleanup or retry. Track each file's cleanup state so a missing file or partial
+the unpaid file deadline (default 60 seconds). From Milestone 7 this is the
+deadline to start Checkout. A pending Stripe attempt protects both files
+until the provider confirms a terminal outcome. Confirm payment and reservation
+state before cleanup or retry. Track each file's cleanup state so a missing file or partial
 failure never hides the report, deletes its results or affects another report.
 
 Keep the report visible in customer history after file deletion. Read the
@@ -393,7 +395,7 @@ reports and persistence of authenticated access across server restarts.
 **Deferred work.** Independent source-code review is deferred until after the
 V2 demonstration. The diagnostic file status can show `Checking...` when no
 product is selected. This minor display issue can be addressed during
-Milestone 8 dashboard development. Milestone 7 remains gated separately.
+Milestone 8 dashboard development.
 
 **Approved scope**
 
@@ -417,28 +419,54 @@ Milestone 8 dashboard development. Milestone 7 remains gated separately.
 - **Deferred.** Milestone 9 adds local management screens. Leave advanced
   sandboxing and production script integrity infrastructure to V3.
 
-## Milestone 7 — Stripe payment integration and payment lifecycle · Planned
+## Milestone 7 — Stripe payment integration and payment lifecycle · Implemented, acceptance pending
 
-**Account gate pending.** Before implementation, stop and guide the owner and
-architect through creating a Stripe account, understanding and enabling test
-mode, obtaining test API credentials, preparing the webhook configuration,
-obtaining the appropriate signing secret and configuring local webhook testing.
-Have the owner set `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` privately
-in the local `.env`. Confirm readiness by name only and wait for explicit
-owner authorization. Never request actual secrets. Use test mode throughout V2.
+**Account preparation confirmed.** The owner authorized the sandbox on
+`milestone/07-stripe-payments` at `c3b5841`, with Stripe CLI 1.57.0 and
+private settings. Independent rotation of the CLI signing secret remains
+unresolved. Keep forwarding local. See the [owner checklist](README_V2.md#milestone-7-owner-acceptance)
+for development migration 007, listener verification and browser acceptance.
+Owner and technical architect review are pending. The original Windows regression
+run passed 504 pytest cases and 22 standalone frontend cases, giving 526
+distinct checks. The 16 unittest cases also passed and overlap with pytest.
+Stripe and email provider calls were mocked.
+
+**Manual acceptance finding.** The owner applied migration 006 and verified
+sandbox connectivity. Checkout returned a cached HTTP 400 for the obsolete
+payment method field. On SDK 16.1.0 and API `2026-10-28.endive`, the request
+now filters to cards using `allowed_payment_method_types`. Follow-up migration
+007 supports definitive creation rejection while protecting uncertain attempts.
+Older unbound attempts use lookup only. The owner can record a verified
+legacy rejection through the guarded [recovery procedure](README_V2.md#recover-the-rejected-checkout).
+Do not reuse the rejected key or change a bound Session. This is Milestone 7
+remediation. The dashboard and email fulfillment remain deferred.
+The follow-up regression run passed 510 pytest and 22 Node cases, giving
+532 distinct checks. All 16 overlapping unittest cases passed separately.
+
+- Migration 006 extends payment attempts and adds a durable event ledger.
+  Earlier simulated purchases retain their original access and provider.
+  The old customer payment endpoint has been removed.
+- One committed attempt reserves both files before any Stripe call. The
+  original report deadline stays fixed. Session creation uses the saved USD
+  price and one stable Stripe key. A separate worker reconciles overdue
+  attempts, including after restarts. Uncertain outcomes retain both files.
+- Only a retrieved, matching, paid and complete test Session can authorize a
+  purchase. Report and payment commit together, even after the original
+  deadline. Confirmed unpaid expiry permits cleanup after that deadline.
+  A missing file is recorded separately from the payment.
 
 - **Business objective.** Unlock only the repair and results purchased for a
   specific report.
 - **Technical objective.** Replace simulated payment with Stripe Checkout and
   authoritative, signature-verified, idempotent webhook processing.
 - **Dependencies.** Complete Milestones 3–6 and the Stripe setup above.
-- **Deliverables.** Implement Checkout creation, customer and report linkage, status
-  transitions, permanent payment and event history, failed payments, duplicates,
-  refunds and disputes. Resolve access rules for refunds, disputes and late
-  confirmations with the owner, including payment after unpaid file cleanup.
-- **Tests.** Exercise test Checkout and local webhooks, forged signatures,
+- **Deliverables.** Hosted card Checkout, customer and report linkage, status
+  transitions, permanent payment and event history, failed payments, cancellation
+  and duplicate handling. The authorized listener handles four Checkout
+  events and failed PaymentIntents.
+- **Tests.** Exercise mocked Checkout and local webhooks, forged signatures,
   redirects without confirmation, replay, out-of-order delivery, failures,
-  refunds, disputes, unpaid file cleanup during checkout and references to
+  unpaid file cleanup during checkout and references to
   the wrong customer or report. Verify a second unpaid report stays locked.
 - **Security.** Verify the signature on the original request body. Validate
   payment details and ownership on the server. Never grant access from browser
@@ -446,8 +474,9 @@ owner authorization. Never request actual secrets. Use test mode throughout V2.
 - **Completion criteria.** A verified successful payment grants access exactly
   once for the correct purchase. Other events remain traceable without duplicate
   fulfillment or loss of retained records, results or paid files.
-- **Deferred.** Milestone 8 adds customer-facing history and fulfillment.
-  Live charges are outside V2.
+- **Deferred.** Refund and dispute access rules need an owner decision and
+  separate authorization. Milestone 8 covers the dashboard, receipts,
+  attachments, notifications and delivery tracking. Live charges are outside V2.
 
 ## Milestone 8 — Customer dashboard, report history and fulfillment · Planned
 

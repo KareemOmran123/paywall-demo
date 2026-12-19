@@ -3,6 +3,7 @@
 from copy import deepcopy
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 import secrets
 import re
 import shutil
@@ -27,6 +28,11 @@ def offline_email(monkeypatch):
         pytest.fail("Unexpected outbound HTTPS connection.")
 
     monkeypatch.setattr("http.client.HTTPSConnection.connect", refuse)
+    monkeypatch.setattr("requests.Session.send", refuse)
+    monkeypatch.delenv("STRIPE_LOG", raising=False)
+    for name, prefix in (("STRIPE_SECRET_KEY", "sk_test_"), ("STRIPE_PUBLISHABLE_KEY", "pk_test_"),
+                         ("STRIPE_WEBHOOK_SECRET", "whsec_")):
+        monkeypatch.setenv(name, prefix + secrets.token_hex(24))
     monkeypatch.setenv("APP_SECRET_KEY", secrets.token_urlsafe(48))
     for name in ("BREVO_API_KEY", "SENDER_EMAIL", "ADMIN_EMAIL"):
         monkeypatch.delenv(name, raising=False)
@@ -136,7 +142,17 @@ def install_scripts(storage):
 
 
 @pytest.fixture
-def app(schema, root, clock):
+def stripe_sessions(monkeypatch):
+    from fake_stripe import Sessions
+
+    service = Sessions()
+    client = SimpleNamespace(v1=SimpleNamespace(checkout=SimpleNamespace(sessions=service)))
+    monkeypatch.setattr("stripe.StripeClient", lambda *args, **kwargs: client)
+    return service
+
+
+@pytest.fixture
+def app(schema, root, clock, stripe_sessions):
     service = Reports(deepcopy(CONFIG), target="test", schema=schema, root=root)
     install_scripts(service.storage)
     return service

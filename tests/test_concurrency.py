@@ -10,6 +10,7 @@ import pytest
 
 import lifecycle
 import reports
+from fake_stripe import purchase, confirm
 from sessions import RequestError
 
 
@@ -57,7 +58,7 @@ def test_payment_wins(app, token, report, clock, monkeypatch):
     parent = parent_id(app)
     # Pause the payment after eligibility and writes, before its COMMIT.
     with pause_lock(monkeypatch, reports, "renew") as (pool, held, release, pids):
-        payment = pool.submit(app.pay, token, report, uuid4())
+        payment = pool.submit(purchase, app, token, report, uuid4())
         assert held.wait(10)
         clock.advance(60)
         cleanup = pool.submit(app.maintenance.cleanup, parent)
@@ -78,7 +79,7 @@ def test_cleanup_wins(app, token, report, clock, monkeypatch):
     with pause_lock(monkeypatch, lifecycle, "report_lock") as (pool, held, release, pids):
         cleanup = pool.submit(app.maintenance.cleanup, parent)
         assert held.wait(10)
-        payment = pool.submit(app.pay, token, report, uuid4())
+        payment = pool.submit(app.checkout, token, report, uuid4())
         with app.connect() as conn:
             wait_for_blocked(conn, pids[0])
         release.set()
@@ -94,7 +95,7 @@ def test_time_passes_during_row_wait(app, token, report, clock):
     with ThreadPoolExecutor(1) as pool:
         with app.connect() as conn:
             conn.execute("SELECT * FROM reports FOR UPDATE")
-            payment = pool.submit(app.pay, token, report, uuid4())
+            payment = pool.submit(app.checkout, token, report, uuid4())
             wait_for_blocked(conn, conn.info.backend_pid)
             clock.advance(60)
         with pytest.raises(RequestError):
@@ -114,8 +115,11 @@ def concurrent(action):
 
 
 def test_two_buyers_one_success(app, token, report):
-    results = concurrent(lambda: app.pay(token, report, uuid4()))
-    assert sum(results) == 1
+    results = concurrent(lambda: app.checkout(token, report, uuid4()))
+    assert results[0]["url"] == results[1]["url"]
+    assert len(app.payments.provider._sessions.objects) == 1
+    confirm(app, report)
+    assert app.summary(token, report)["paid"]
     with app.connect() as conn:
         assert conn.execute("SELECT status FROM payment_attempts").fetchall() == [{"status": "succeeded"}]
 

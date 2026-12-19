@@ -16,6 +16,12 @@ from server import CONFIG
 import sessions
 
 
+STRIPE_DEFAULTS = dict.fromkeys("""
+    customer_id stripe_key livemode return_origin checkout_created_at checkout_expires_at
+    cancel_requested_at reconciled_at next_check_at retry_count issue processing create_calls rejection_request_id
+""".split())
+
+
 def ledger(schema):
     with get_connection("test", schema) as conn:
         return conn.execute("SELECT * FROM schema_migrations ORDER BY version").fetchall()
@@ -23,14 +29,15 @@ def ledger(schema):
 
 def assert_current(schema):
     rows = ledger(schema)
-    assert [row["version"] for row in rows] == [1, 2, 3, 4, 5]
+    assert [row["version"] for row in rows] == [1, 2, 3, 4, 5, 6, 7]
     assert [row["name"] for row in rows] == [
-        "core", "integrity_constraints", "email_infrastructure", "customer_auth", "diagnostic_catalog"]
-    assert [row["checksum"] for row in rows[:4]] == [
+        "core", "integrity_constraints", "email_infrastructure", "customer_auth", "diagnostic_catalog", "stripe_checkout", "checkout_rejections"]
+    assert [row["checksum"] for row in rows[:5]] == [
         "65eab8605d081f92e11aeac04f47d78c4e98e4f9c7fac8a7d09fcb84349b4ddf",
         "d6ebf6b888e5afe7fcb1df53cdc969087d68c1f6b236411f488dfdaa55ae8580",
         "cf79eb3d2b5a68d98e59a4d9ffeb414da14fed2053f375a9e8440d5e2031761e",
         "f0c84750cdec86107f6182b15b374f64adfeb7b306a3903521e129eb3debfbea",
+        "71abad066078562cfd4db9809228a64bd79655d46bd036d95f1ee66b041996a8",
     ]
     assert [row["checksum"] for row in rows] == [entry[1] for entry in migrations().values()]
     with get_connection("test", schema) as conn:
@@ -38,7 +45,7 @@ def assert_current(schema):
 
 
 def test_fresh_repeat_and_checksum(empty_schema, tmp_path):
-    assert migrate("test", empty_schema) == 5
+    assert migrate("test", empty_schema) == 7
     original = ledger(empty_schema)
     assert migrate("test", empty_schema) == 0
     assert_current(empty_schema)
@@ -97,7 +104,7 @@ def purchase_rows(schema):
         """).fetchall()
 
 
-@pytest.mark.parametrize("version", [1, 2, 3, 4])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6])
 def test_upgrade_preserves_existing_purchase(empty_schema, tmp_path, root, sample, version):
     for path in sorted(MIGRATIONS.glob("*.sql"))[:version]:
         shutil.copy(path, tmp_path)
@@ -112,13 +119,15 @@ def test_upgrade_preserves_existing_purchase(empty_schema, tmp_path, root, sampl
         Reports(CONFIG, target="test", schema=empty_schema, root=root)
     assert not list(root.iterdir())
     assert ledger(empty_schema) == initial
-    assert migrate("test", empty_schema) == 5 - version
+    assert migrate("test", empty_schema) == 7 - version
     assert_current(empty_schema)
     assert ledger(empty_schema)[:version] == initial
     assert migrate("test", empty_schema) == 0
     for row in before:
         row["report"].update(customer_id=None, original_guest_id=None, transferred_at=None,
                              product_name="Index Fragmentation Analysis", price_minor=5000, currency="USD")
+        if row["payment"]:
+            row["payment"].update(STRIPE_DEFAULTS)
     assert purchase_rows(empty_schema) == before
 
 
@@ -153,7 +162,7 @@ def test_email_ddl_failure_preserves_002(empty_schema, tmp_path, sample):
         for table in ("email_messages", "email_delivery_attempts"):
             assert conn.execute("SELECT to_regclass(%s) AS t", (table,)).fetchone()["t"] is None
     assert ledger(empty_schema) == initial and purchase_rows(empty_schema) == before
-    assert migrate("test", empty_schema) == 3
+    assert migrate("test", empty_schema) == 5
     assert_current(empty_schema)
 
 
@@ -168,14 +177,14 @@ def test_blank_code_rejected(schema, sample, code):
 
 def test_failed_batch_rolls_back_and_reapplies(empty_schema, tmp_path):
     shutil.copytree(MIGRATIONS, tmp_path, dirs_exist_ok=True)
-    (tmp_path / "006_bad.sql").write_text("SELECT 1 / 0")
+    (tmp_path / "008_bad.sql").write_text("SELECT 1 / 0")
     with pytest.raises(psycopg.errors.DivisionByZero):
         migrate("test", empty_schema, tmp_path)
     with get_connection("test", empty_schema) as conn:
         assert not conn.execute("SELECT to_regclass('schema_migrations') AS ledger").fetchone()["ledger"]
         assert not conn.execute("SELECT to_regclass('reports') AS reports").fetchone()["reports"]
         assert not conn.execute("SELECT to_regclass('email_messages') AS mail").fetchone()["mail"]
-    assert migrate("test", empty_schema) == 5
+    assert migrate("test", empty_schema) == 7
     assert_current(empty_schema)
     original = ledger(empty_schema)
     with pytest.raises(psycopg.errors.DivisionByZero):
@@ -191,7 +200,7 @@ def test_concurrent_migration(empty_schema):
         return migrate("test", empty_schema)
 
     with ThreadPoolExecutor(2) as pool:
-        assert sorted(f.result() for f in [pool.submit(run), pool.submit(run)]) == [0, 5]
+        assert sorted(f.result() for f in [pool.submit(run), pool.submit(run)]) == [0, 7]
     assert_current(empty_schema)
 
 
@@ -201,7 +210,7 @@ def test_rollback_disposable_schema_and_reapply(schema):
     with get_connection("test") as conn:
         schema_ddl(conn, schema, drop=True)
         schema_ddl(conn, schema)
-    assert migrate("test", schema) == 5
+    assert migrate("test", schema) == 7
     assert_current(schema)
 
 
@@ -224,7 +233,7 @@ def test_auth_ddl_failure_preserves_003(empty_schema, tmp_path, sample):
             assert conn.execute("SELECT to_regclass(%s) AS t", (table,)).fetchone()["t"] is None
         with pytest.raises(psycopg.errors.CheckViolation, match="Immutable report"), conn.transaction():
             conn.execute("UPDATE reports SET guest_session_id = NULL")
-    assert migrate("test", empty_schema) == 2
+    assert migrate("test", empty_schema) == 4
     assert_current(empty_schema)
 
 
@@ -258,13 +267,13 @@ def test_catalog_rollback_then_customer_upgrade(empty_schema, tmp_path, sample, 
         assert conn.execute("SELECT * FROM payment_attempts").fetchone() == payment
         with pytest.raises(psycopg.errors.CheckViolation), conn.transaction():
             conn.execute("UPDATE payment_attempts SET amount_minor=1")
-    assert migrate("test", empty_schema) == 1
+    assert migrate("test", empty_schema) == 3
     assert_current(empty_schema)
     with get_connection("test", empty_schema) as conn:
         after = conn.execute("SELECT * FROM reports").fetchone()
         assert after == dict(before, product_name="Index Fragmentation Analysis", price_minor=5000, currency="USD")
         assert after["public_id"] == public_id and after["customer_id"] == customer
-        assert conn.execute("SELECT * FROM payment_attempts").fetchone() == payment
+        assert conn.execute("SELECT * FROM payment_attempts").fetchone() == payment | STRIPE_DEFAULTS
         assert conn.execute("SELECT * FROM report_files ORDER BY id").fetchall() == files
         assert [storage.read(f) for f in files] == physical
 
@@ -297,7 +306,7 @@ def test_004_expired_report_stays_cleaned_and_paid_download_stays_intact(
         files = conn.execute("SELECT * FROM report_files ORDER BY id").fetchall()
         assert [f["state"] for f in files] == ["available", "available", "deleted", "deleted"]
         original = storage.read(files[1])
-    assert migrate("test", empty_schema) == 1
+    assert migrate("test", empty_schema) == 3
     app = Reports(CONFIG, target="test", schema=empty_schema, root=root)
     assert app.download(token, paid) == original
     assert app.results(token, paid, explicit=True) == before[0]["result"]
@@ -309,6 +318,42 @@ def test_004_expired_report_stays_cleaned_and_paid_download_stays_intact(
         assert conn.execute("SELECT * FROM reports ORDER BY id").fetchall() == [
             dict(row, product_name="Index Fragmentation Analysis", price_minor=5000, currency="USD")
             for row in before]
+
+
+def test_stripe_failure_and_upgrade_from_005(empty_schema, tmp_path, sample, root, clock):
+    from authentication import customer_id, transfer_reports
+    from storage_files import Storage
+
+    storage = Storage("test", root)
+    for path in sorted(MIGRATIONS.glob("*.sql"))[:5]:
+        shutil.copy(path, tmp_path)
+    assert migrate("test", empty_schema, tmp_path) == 5
+    with get_connection("test", empty_schema) as conn:
+        guest = sessions.create_guest(conn)
+        paid = insert_purchase(conn, sample, guest_token=guest, storage=storage)
+        customer = customer_id(conn, "before@example.com", clock.value)
+        assert transfer_reports(conn, sessions.owner(conn, guest), guest, customer)
+        token = sessions.issue(conn, customer, CONFIG["auth"], clock.value)
+        before = conn.execute("SELECT * FROM reports").fetchone()
+        payment = conn.execute("SELECT * FROM payment_attempts").fetchone()
+    original = ledger(empty_schema)
+    name = "006_stripe_checkout.sql"
+    (tmp_path / name).write_text((MIGRATIONS / name).read_text() + "\nSELECT 1/0;")
+    with pytest.raises(psycopg.errors.DivisionByZero):
+        migrate("test", empty_schema, tmp_path)
+    assert ledger(empty_schema) == original
+    with get_connection("test", empty_schema) as conn:
+        assert not conn.execute("SELECT to_regclass('payment_events') AS events").fetchone()["events"]
+        assert conn.execute("SELECT * FROM payment_attempts").fetchone() == payment
+    assert migrate("test", empty_schema) == 2
+    assert migrate("test", empty_schema) == 0
+    app = Reports(CONFIG, target="test", schema=empty_schema, root=root)
+    with app.connect() as conn:
+        assert conn.execute("SELECT * FROM payment_attempts").fetchone() == payment | STRIPE_DEFAULTS
+        assert conn.execute("SELECT * FROM reports").fetchone() == before
+    assert app.summary(token, paid)["provider"] == "simulated"
+    assert app.results(token, paid, explicit=False) == before["result"]
+    assert app.download(token, paid)
 
 
 def test_unknown_004_diagnostic_aborts_instead_of_relabeling(empty_schema, tmp_path, sample):

@@ -9,6 +9,7 @@ import psycopg
 import pytest
 
 import sessions
+from fake_stripe import confirm
 from sessions import RequestError
 from test_authentication import EMAIL, browser, count, race
 from test_concurrency import wait_for_blocked
@@ -76,7 +77,10 @@ def test_http_transfer_all_and_only_proven_reports(app, clock, sample, mail):
         assert client.request(prefix + str(expired))["files"] == dict(upload="deleted", repair="deleted")
         client.post(prefix + str(expired) + "/results", 403)
         assert client.request(prefix + str(recent))["seconds_remaining"] == 57
-        client.post(prefix + str(recent) + "/pay", headers={"Idempotency-Key": str(uuid4())})
+        client.post(prefix + str(recent) + "/checkout", headers={"Idempotency-Key": str(uuid4())})
+        confirm(app, recent)
+        assert client.request(prefix + str(recent))["provider"] == "stripe"
+        assert client.request(prefix + str(paid))["provider"] == "simulated"
         client.cookie = "guest=" + guest
         client.request(prefix + str(paid) + "/results", 401)
 
