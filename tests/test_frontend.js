@@ -478,3 +478,59 @@ test("long history uses only cards and scrolls to the selected historical purcha
     assertSelected(elements, "item-0");
     assert.equal(elements.downloadButton.hidden, true);
 });
+
+test("preview hides technical panels without changing customer access", async () => {
+    const {context, elements, calls} = await page(null);
+    for (const value of ["preview", "development"]) {
+        context.setPresentation(value);
+        assert.equal(elements.inspector.hidden, value === "preview");
+        assert.equal(elements.technicalDetails.hidden, value === "preview");
+        assert.equal(elements.workflow.hidden, true);
+        assert.equal(elements.browse.hidden, false);
+    }
+    assert.equal(calls.length, 0);
+});
+
+test("local view switch and operator forms create a category and publish a draft", async () => {
+    const {context, elements, calls} = await page();
+    const panel = readFileSync(join(__dirname, "..", "public", "admin.html"), "utf8");
+    for (const [, id] of panel.matchAll(/id="([^"]+)"/g)) elements[id] = {};
+    elements.operatorCards = {
+        replaceChildren() { this.children = []; },
+        append(child) { this.children.push(child); }
+    };
+    const data = {categories: [{code: "audit", name: "Audit", active: true}],
+        products: [indexProduct], versions: [{product_code: "fragmentation", version: 3,
+            evaluator: "fragmentation-v1", active: false, published: false}], settings: {}, running: {}};
+    const customerFetch = context.fetch;
+    context.fetch = async (path, options) => {
+        if (path !== "/api/admin") return customerFetch(path, options);
+        if (!options) return reply(200, data);
+        assert.equal(options.headers["X-Demo-Action"], "explicit");
+        calls.push(JSON.parse(options.body));
+        return reply(200, {saved: true});
+    };
+    vm.runInContext(panel.match(/<script>([\s\S]*?)<\/script>/)[1], context);
+    await context.showOperator(true);
+    assert.equal(elements.customerView.hidden, true);
+    assert.equal(elements.operatorPanel.hidden, false);
+    const descendants = node => [node, ...node.children.flatMap(descendants)];
+    async function submit(title, inputs) {
+        const form = descendants(elements.operatorCards).find(node =>
+            node.tag === "form" && node.children.some(c => c.tag === "button" && c.textContent === title));
+        form.elements = descendants(form).filter(c => c.name);
+        for (const input of form.elements) {
+            input.value = inputs[input.name];
+            input.valueAsNumber = Number(input.value);
+        }
+        await form.onsubmit({preventDefault() {}});
+    }
+    const category = {code: "third", name: "Third", display_order: 3, description: ""};
+    await submit("Create category", category);
+    await submit("Publish reviewed draft", {});
+    assert.deepEqual(calls, [{action: "create_category", ...category},
+        {action: "publish", code: "fragmentation", version: 3}]);
+    await context.showOperator(false);
+    assert.equal(elements.customerView.hidden, false);
+    assert.equal(elements.operatorPanel.hidden, true);
+});

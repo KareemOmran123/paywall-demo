@@ -14,8 +14,8 @@ every milestone. See [README_V2.md](README_V2.md) for what runs today.
 | 5. Customer registration, email verification and authentication | **Merged and functionally accepted** | Work in `1f883eb`, merged in `7114413`. 367 distinct automated checks and 11/11 owner browser tests passed |
 | 6. Product management, diagnostic categories and script versioning | **Accepted by the owner** | Owner applied migration 005 to development, confirmed all 13 tables and completed browser acceptance. 449 distinct automated checks passed |
 | 7. Stripe payment integration and payment lifecycle | **Accepted and merged** | Owner confirmed migrations through 007 and 532 distinct checks. Merged at `f99a52b` |
-| 8. Customer dashboard, report history and fulfillment | **Manual functional acceptance passed** | Report History now uses selectable cards only. Final review pending |
-| 9. Local administration and view management | Planned | Local settings, catalog management and customer or development views |
+| 8. Customer dashboard, report history and fulfillment | **Accepted and merged** | 545 distinct checks passed. Merged at `11e577b` |
+| 9. Local administration and view management | **Implemented, awaiting acceptance** | Local settings, catalog management and presentation controls |
 | 10. Final integration, end-to-end testing and V2 completion | Planned | Local acceptance and sign-off |
 
 Preparation does not change milestone numbering. Stop after each scope for
@@ -476,7 +476,7 @@ The follow-up regression run passed 510 pytest and 22 Node cases, giving
   separate authorization. Milestone 8 covers the dashboard, receipts,
   attachments, notifications and delivery tracking. Live charges are outside V2.
 
-## Milestone 8 — Customer dashboard, report history and fulfillment · Manual functional acceptance passed
+## Milestone 8 — Customer dashboard, report history and fulfillment · Accepted and merged
 
 Migration 008 adds two durable obligations per newly confirmed Stripe payment.
 The server uses the existing Brevo ledger and packages each original SQL file
@@ -485,7 +485,7 @@ confirmed real Brevo delivery to both recipients, background fulfillment,
 attachment integrity, restart persistence, duplicate prevention and customer
 recovery. The follow-up removes the redundant dropdown from Report History.
 See the [acceptance record](README_V2.md#milestone-8-owner-acceptance).
-Stop for owner and architect review before Milestone 9.
+The owner confirmed acceptance and merge before Milestone 9.
 
 - **Business objective.** Let customers return to review their account, findings,
   payments and purchased files.
@@ -519,7 +519,14 @@ Stop for owner and architect review before Milestone 9.
   of all reports and results require an approved policy. Export scope also
   requires review.
 
-## Milestone 9 — Local administration and view management · Planned
+## Milestone 9 — Local administration and view management · Awaiting acceptance
+
+The local operator explicitly enables administration at startup with
+`LOCAL_ADMIN_ENABLED`. Catalog changes use the existing transactional
+operations and script storage. Validated application settings take effect
+on restart. Presentation changes affect only the page. Migrations remain
+at 008. See the [owner checklist](README_V2.md#milestone-9-owner-acceptance).
+Stop for owner and technical architect acceptance before Milestone 10.
 
 - **Business objective.** Let the owner manage diagnostic offerings locally.
 - **Technical objective.** Provide a loopback-only administration interface
