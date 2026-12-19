@@ -2,7 +2,7 @@
 
 A local Windows demo of database diagnostics with a free summary and
 Stripe sandbox Checkout for detailed findings and a generated SQL repair script.
-**Local demonstration only.** Start with the [Milestone 8 owner checklist](#milestone-8-owner-acceptance).
+**Local demonstration only.** Start with the [Milestone 9 owner checklist](#milestone-9-owner-acceptance).
 
 ## Project Overview
 
@@ -37,8 +37,9 @@ database's health or security. **Use fictional data only.**
 | Milestone 5 merged and functionally accepted | Migration 004, all ten tables, 367 distinct automated checks and 11/11 owner browser tests confirmed. Merged in `7114413` |
 | Milestone 6 accepted by the owner | Owner applied migration 005 to development, confirmed all 13 tables and completed [manual browser acceptance](#milestone-6-manual-acceptance). 449 distinct automated checks passed |
 | Milestone 7 accepted and merged | Owner confirmed migrations through 007 and 532 distinct checks at `f99a52b` |
-| Milestone 8 manual functional acceptance passed | Customer dashboard, purchase recovery and automatic customer and administrator emails |
-| Milestones 9–10 planned | Local administration, view management and final testing |
+| Milestone 8 accepted and merged | Customer dashboard, purchase recovery and automatic customer and administrator emails |
+| Milestone 9 awaiting owner and architect acceptance | Local administration and customer presentation controls |
+| Milestone 10 planned | Final integration and testing |
 
 The [V2 roadmap](PLANS.md) covers the full customer journey and approval
 requirements. V2 will remain local.
@@ -59,13 +60,14 @@ requirements. V2 will remain local.
 
 ## Project Structure
 
-This working tree includes local Milestone 8 files. The virtual environment,
+This working tree includes local Milestone 9 files. The virtual environment,
 Git metadata and generated caches are omitted.
 
 ```text
 paywall-demo/
 │
 ├── server.py
+├── administration.py     (operator settings and catalog commands)
 ├── database.py           (connection validation)
 ├── migrate.py
 ├── migrations/
@@ -120,6 +122,7 @@ paywall-demo/
 │   ├── test_email_service.py
 │   ├── test_diagnostics.py
 │   ├── test_catalog.py
+│   ├── test_admin.py
 │   ├── test_reports.py
 │   ├── test_storage.py
 │   ├── test_lifecycle.py
@@ -130,6 +133,7 @@ paywall-demo/
 │   └── test_frontend.js  (standalone simulated DOM checks)
 │
 ├── public/
+│   ├── admin.html        (conditionally embedded local controls)
 │   └── index.html
 │
 ├── samples/
@@ -216,6 +220,7 @@ block new code requests without returning private settings to the browser.
 | SENDER_EMAIL | Verified transactional sender |
 | ADMIN_EMAIL | Required single recipient for administrator purchase notifications and owner infrastructure tests |
 | APP_SECRET_KEY | Server-only key for verification-code HMACs |
+| LOCAL_ADMIN_ENABLED | Optional local operator switch, disabled by default. Read once at startup |
 
 #### Development database
 
@@ -438,6 +443,93 @@ workers and serves HTTP.
 An unavailable database or unsupported migration version stops startup.
 Startup never applies migrations and never sweeps the storage directories.
 
+## Milestone 9 owner acceptance
+
+**Setup on the accepted Milestone 8 installation.** Keep migrations 001–008,
+existing dependencies and the private environment unchanged. No migration
+or provider setup is required. Stop the previous server. Back up `config.json`,
+PostgreSQL and matching private storage before changing the catalog. Startup
+resumes normal cleanup, pending payments and queued Brevo deliveries.
+From the repository root in a trusted PowerShell session run
+
+```powershell
+$env:LOCAL_ADMIN_ENABLED = '1'
+.\.venv\Scripts\python.exe server.py
+```
+
+Open http://127.0.0.1:8000/ using the configured port. Any user or process
+with local access can administer this demo while enabled. Use a trusted
+Windows account and browser. Never forward, proxy or tunnel this server.
+The configured host, bound address and peer must all be IPv4 loopback.
+Forwarded requests are rejected for administration. Normal Host and
+same-origin checks apply, including Origin and the explicit action header
+for writes. Customer authentication and report ownership remain separate.
+The view selector grants no privileges. The server omits the panel and
+returns 404 for valid local admin requests when disabled.
+
+**Browser checklist**
+
+1. Switch between Customer and Administrator. In a signed-in workflow,
+   compare Development / demo with Production-style preview. The latter
+   hides storage details and the API inspector. The checkout timer and
+   customer access checks remain. Both use the development database, Brevo
+   and Stripe sandbox. This is a page-only preference. Reload resets it.
+2. In Application settings, try equal warning and critical thresholds.
+   Verify rejection. Save a valid change to unpaid file lifetime, upload
+   size or fragmentation scoring. Confirm the running value stays unchanged
+   until restart. Check that a previous report retains its original deadline,
+   score and price. Restore the initial values and restart after testing.
+3. Create a third category and a disabled product in it. Codes are permanent,
+   start with a lowercase letter and allow up to 48 lowercase letters,
+   digits or hyphens. Set a repair price in USD cents from 50 to 99,999,999.
+   Confirm the product is absent from the customer catalog.
+4. In Diagnostic scripts choose the new product. Try an invalid file,
+   then upload a reviewed UTF-8 SQL draft up to 1 MiB. For a fictional
+   example, use a separate copy of `security-v1.sql` with the new product
+   code and version in its JSON. Choose `security-v1` and set its deductions.
+   Keep the same identity in a copy of the sample JSON. Review the local
+   source and [output contract](#output-contracts-and-scoring) before
+   publishing. Validation checks text, filename, size and supported rules.
+   It cannot certify SQL safety or inspect the result of running SQL.
+5. Publish, activate, then enable the product. Verify the customer price
+   and authenticated download. Upload the matching fictional JSON. Edit
+   the product name and price, activate another reviewed version and
+   disable the product. Verify version history, the original report and a
+   previous paid download. A new sign-in sends real Brevo mail. No new
+   purchase is required for these checks.
+6. Stop with Ctrl+C and restart with the switch disabled. Verify the view
+   selector is gone and `/api/admin` returns 404. Presentation remains available.
+
+```powershell
+$env:LOCAL_ADMIN_ENABLED = '0'
+.\.venv\Scripts\python.exe server.py
+```
+
+**Recovery and limits.** Save one form at a time. A save reloads the panel.
+The server validates the full configuration and atomically replaces
+`config.json`. To roll back settings, restore the previous validated file
+and restart. Catalog edits apply immediately. Re-enable a prior compatible
+version or disable the product or category to withdraw it. Fragmentation
+v1 is historical only because its SQL does not emit the required JSON.
+Retain all version files with the database, including new local artifacts.
+Review changes to tracked settings and untracked scripts in GitHub Desktop.
+There is no deletion, credential editor, separate admin login or live mode.
+
+Run regression checks from the repository root with the existing isolated
+`DATABASE_URL_TEST` configuration. The unittest cases overlap pytest.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q tests/test_admin.py
+.\.venv\Scripts\python.exe -m pytest -v
+.\.venv\Scripts\python.exe -m unittest discover -v
+node --test tests/test_frontend.js
+```
+
+**Milestone 9 verification.** All 557 distinct checks passed on Windows.
+The 529 pytest cases include the 10 focused administration tests and all
+16 unittest cases. All 28 Node checks passed. Browser acceptance remains
+with the owner and technical architect.
+
 ## Milestone 8 owner acceptance
 
 **Manual functional acceptance passed.** The owner verified real Brevo delivery
@@ -486,12 +578,12 @@ in a second window. Keep the listener output private.
    view findings and download repairs. Verify a second account cannot see
    or retrieve those reports. Sign out and check account details disappear.
 
-Final review of the card-only interface remains pending. Stop before Milestone 9.
+The card-only interface was accepted and merged with Milestone 8.
 
 ## Milestone 7 owner acceptance
 
 **Accepted and merged.** The following is historical guidance for the 007 upgrade.
-Use the Milestone 8 instructions above for the current release. Only the owner should perform these
+Use the Milestone 9 instructions above for the current release. Only the owner should perform these
 steps. Use a trusted private Windows session, test data, a sandbox account
 and a verified mailbox you control. Verification requests can send real
 Brevo email. No real cards, public webhook tunnels or live Stripe mode.
@@ -804,6 +896,8 @@ downloads use no-store. No static route serves private storage.
 | Request | Behavior |
 | --- | --- |
 | GET /api/catalog | Public active categories and offerings with prices and versions. No credentials, storage paths, scripts or customer data |
+| GET /api/admin | Enabled local operator only. Catalog, version history and six saved and running numeric settings |
+| POST /api/admin | Enabled local operator only. Save settings, create or update categories and products, add drafts, publish or activate versions |
 | POST /api/auth/start | Prepare browser and pre-authentication cookies for an explicit request |
 | POST /api/auth/request | Submit the email in JSON and return expiry and resend timing |
 | GET /api/auth/pending | Recover an outstanding form for the bound browser without sending mail |
@@ -904,7 +998,7 @@ used for another report cannot authorize or disclose that report.
   file, have the owner restore the exact reviewed bytes from a trusted
   backup. Never update a published digest to match a changed file.
 
-**Future management.** The internal functions in `catalog.py` operate within
+**Local management.** The internal functions in `catalog.py` operate within
 the caller's verified PostgreSQL transaction. Use `create_category` and
 `update_category` for ordering and availability. `create_product` creates
 an inactive USD product. `update_product` controls its name, description,
@@ -917,7 +1011,7 @@ Never bulk-delete artifacts. `publish` verifies the artifact and freezes
 the contract. `activate` verifies again and switches versions atomically.
 Enable the product and category for browsing. Keep older versions.
 
-Milestone 9 will expose operator controls. File validation and a digest
+Milestone 9 exposes operator controls. File validation and a digest
 cannot establish SQL safety or evaluator compatibility. The operator must
 review the script and its expected JSON. A compatible product can reuse
 an existing evaluator with its own code and version. A new schema or repair
@@ -1129,7 +1223,7 @@ The server uses Brevo for explicit verification requests and confirmed Stripe
 purchases. Polling, viewing history, logout and cleanup never enqueue email.
 The owner utility operates independently of the web server and cleanup.
 Local Windows access to the project, environment and database defines the
-operator boundary. No administrator interface is included.
+operator boundary. Email operations remain outside the administration panel.
 
 ### Purchase delivery and recovery
 
@@ -1532,8 +1626,8 @@ in PostgreSQL. Review retention and production abuse controls before deployment.
 ### Other planned work
 
 Refund and dispute access changes require separate owner policy and
-authorization. Local administration and view management are deferred to
-Milestone 9. The development inspector stays visible. See [PLANS.md](PLANS.md) for scope.
+authorization. Final integration testing awaits Milestone 9 acceptance.
+See [PLANS.md](PLANS.md) for scope.
 
 ## Development Notes
 

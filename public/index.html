@@ -200,6 +200,15 @@
         }
 
         [hidden] { display: none !important; }
+        select {
+            padding: 10px;
+            border: 1px solid #94a3b8;
+            border-radius: 6px;
+            background: white;
+            color: inherit;
+            font: inherit;
+            max-width: 100%;
+        }
 
         #signIn {
             width: min(100%, 460px);
@@ -253,6 +262,15 @@
 <body>
 
     <h1>Database Paywall Demo</h1>
+
+    <!-- local administration -->
+    <main id="customerView">
+    <label>Presentation
+        <select id="presentation" onchange="setPresentation(this.value)">
+            <option value="development">Development / demo</option>
+            <option value="preview">Production-style preview · sandbox only</option>
+        </select>
+    </label>
 
     <p class="subtitle">Choose a fictional diagnostic. The SQL script and preview are free. Each repair is a separate Stripe sandbox purchase.</p>
 
@@ -378,6 +396,7 @@
         <div>
 
             <div class="card">
+                <div id="technicalDetails">
                 <div class="label">LIVE BACKEND VISUALIZATION</div>
 
                 <h2>Report Storage</h2>
@@ -483,6 +502,7 @@
                     <strong id="access">Denied</strong>
                 </div>
 
+                </div>
                 <div id="countdown" hidden>
                     <h2>Time Left to Start Checkout</h2>
                     <div class="timer" id="timer"></div>
@@ -491,7 +511,7 @@
                 <p class="muted" id="storageMessage">Choose a report or upload a sample.</p>
             </div>
 
-            <div class="card">
+            <div class="card" id="inspector">
                 <div class="label">API INSPECTOR</div>
 
                 <h2>Backend Response</h2>
@@ -508,9 +528,16 @@
     </div>
 
 
+    </main>
     <script>
 
         const el = id => document.getElementById(id);
+        function setPresentation(value) {
+            const preview = value === "preview";
+            el("technicalDetails").hidden = el("inspector").hidden = preview;
+            el("workflow").style.gridTemplateColumns = preview ? "1fr" : "";
+        }
+
         const setText = (id, value) => { el(id).textContent = value; };
         let selected = null;
         let busy = false;

@@ -1,0 +1,207 @@
+<style>
+    #operatorPanel { overflow-wrap: anywhere; }
+    #operatorPanel form { display: grid; gap: 12px; margin-top: 16px; }
+    #operatorPanel details { border-top: 1px solid #e2e8f0; padding: 14px 0; }
+    #operatorPanel summary { cursor: pointer; font-weight: bold; }
+    #operatorPanel input:not([type="checkbox"]) {
+        padding: 10px; border: 1px solid #94a3b8; border-radius: 6px;
+        background: white; color: inherit; font: inherit; max-width: 100%;
+    }
+    #operatorPanel input:not([type="checkbox"]), #operatorPanel select {
+        display: block; width: 100%; margin-top: 5px;
+    }
+    #operatorPanel label { min-width: 0; font-size: 14px; }
+    #operatorPanel .layout { align-items: start; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); }
+    #operatorStatus { position: sticky; top: 0; background: #f1f5f9; padding: 12px 0; }
+    #viewChoice { margin: 12px 0; }
+</style>
+<label>Local demo view
+    <select id="viewChoice" onchange="showOperator(this.value === 'admin')">
+        <option value="customer">Customer</option>
+        <option value="admin">Administrator</option>
+    </select>
+</label>
+<section id="operatorPanel" hidden>
+    <h2>Local administration</h2>
+    <p>Catalog changes apply immediately. Save one form at a time. Each save reloads all forms.</p>
+    <p id="operatorStatus" role="status"></p>
+    <div class="layout" id="operatorCards"></div>
+</section>
+<script>
+    function showOperator(enabled) {
+        el("customerView").hidden = enabled;
+        el("operatorPanel").hidden = !enabled;
+        if (enabled) return refreshOperator();
+        return loadCatalog();
+    }
+
+    let operatorBusy = false;
+    async function refreshOperator(change) {
+        if (operatorBusy) return;
+        operatorBusy = true;
+        el("viewChoice").disabled = true;
+        const cards = el("operatorCards");
+        cards.inert = true;
+        setText("operatorStatus", change ? "Saving…" : "Loading…");
+        try {
+            if (change) {
+                const response = await fetch("/api/admin", {
+                    method: "POST", headers: {"Content-Type": "application/json", "X-Demo-Action": "explicit"},
+                    body: JSON.stringify(change)
+                });
+                if (!response.ok) throw new Error((await response.json()).error);
+            }
+            const response = await fetch("/api/admin");
+            if (!response.ok) throw new Error("Cannot refresh. Reload to check the saved state.");
+            renderOperator(await response.json());
+            setText("operatorStatus", change ? "Saved." : "Choose a record to edit.");
+        } catch (error) {
+            setText("operatorStatus", error.message);
+        } finally {
+            cards.inert = false;
+            el("viewChoice").disabled = operatorBusy = false;
+        }
+    }
+
+    function renderOperator({settings, running, categories, products, versions}) {
+        const cards = el("operatorCards");
+        cards.replaceChildren();
+        function node(parent, tag, text = "") {
+            const child = document.createElement(tag);
+            child.textContent = text;
+            parent.append(child);
+            return child;
+        }
+        function card(title, note) {
+            const box = node(cards, "section");
+            box.className = "card";
+            node(box, "h2", title);
+            node(box, "p", note).className = "muted";
+            return box;
+        }
+        function disclosure(box, title) {
+            const details = node(box, "details");
+            node(details, "summary", title);
+            return details;
+        }
+        function field(form, key, title, value, options = {}) {
+            const label = node(form, "label", title);
+            const input = node(label, Array.isArray(value) ? "select" : "input");
+            input.name = key;
+            input.required = true;
+            if (Array.isArray(value)) {
+                for (const item of value) node(input, "option", item).value = item;
+            } else if (typeof value === "boolean") {
+                input.type = "checkbox";
+                input.checked = value;
+                input.required = false;
+            } else {
+                input.type = typeof value === "number" ? "number" : "text";
+                input.value = value;
+            }
+            Object.assign(input, options);
+            return input;
+        }
+        function submit(form, title, fixed, prepare) {
+            node(form, "button", title).type = "submit";
+            form.onsubmit = async event => {
+                event.preventDefault();
+                const change = {...fixed};
+                for (const input of form.elements) {
+                    if (!input.name || input.disabled || input.type === "file") continue;
+                    change[input.name] = input.type === "number" ? input.valueAsNumber :
+                        input.type === "checkbox" ? input.checked : input.value;
+                }
+                if (prepare) {
+                    try { await prepare(change); }
+                    catch { return setText("operatorStatus", "Choose a readable SQL file up to 1 MiB."); }
+                }
+                await refreshOperator(change);
+            };
+        }
+        const config = card("Application settings", "Restart required for all settings. Scoring applies to new fragmentation reports. Existing reports keep their original terms.");
+        const form = node(config, "form");
+        for (const [key, value] of Object.entries(settings)) {
+            const label = key.replaceAll("_", " ").replace("max size mb", "max upload size (MiB)");
+            const expiry = key === "unpaid_expiry_seconds";
+            const upload = key === "max_size_mb";
+            field(form, key, label + (running[key] === value ? "" : " · running " + running[key]), value,
+                {min: expiry || upload ? 1 : 0, max: expiry ? 2147483647 : upload ? 1024 : 100});
+        }
+        submit(form, "Save for next restart", {action: "settings"});
+
+        function editor(box, item, category) {
+            const kind = category ? "category" : "product";
+            const title = item ? item.name + " · " + item.code + " · " + (item.active ? "enabled" : "disabled") :
+                "Create " + kind;
+            const details = disclosure(box, title);
+            const form = node(details, "form");
+            if (!item) field(form, "code", "Permanent code · lowercase letters, digits and hyphens", "",
+                {pattern: "[a-z][a-z0-9\\x2d]{0,47}"});
+            if (!category && !item) field(form, "category_code", "Category", categories.map(c => c.code));
+            field(form, "name", "Name", item?.name ?? "", {maxLength: category ? 100 : 120});
+            field(form, "description", "Description", item?.description ?? "", {maxLength: 500, required: !category});
+            if (category) field(form, "display_order", "Display order", item?.display_order ?? 0, {min: 0, max: 2147483647});
+            else field(form, "price_minor", "Repair price (USD cents)", item?.price_minor ?? 5000, {min: 50, max: 99999999});
+            if (item) field(form, "active", "Enabled ", item.active);
+            const fixed = item ? {action: "update_" + kind, code: item.code} : {action: "create_" + kind};
+            submit(form, item ? "Save " + kind : title, fixed);
+        }
+        const groups = card("Categories", "New categories are enabled. Disabling a category hides its products.");
+        editor(groups, null, true);
+        for (const category of categories) editor(groups, category, true);
+        const catalog = card("Products", "New products start disabled. Customers need an enabled category, enabled product and active version.");
+        editor(catalog, null, false);
+        for (const product of products) {
+            node(catalog, "small", product.category_code + " · USD " + (product.price_minor / 100).toFixed(2));
+            editor(catalog, product, false);
+        }
+
+        const scripts = card("Diagnostic scripts", "Review SQL and output before publishing. UTF-8 .sql files only, up to 1 MiB. The server never executes SQL. Output must match the selected JSON contract, diagnostic_code and diagnostic_version. Uploads cannot add scoring or repair engines.");
+        for (const {code, name} of products) {
+            const details = disclosure(scripts, name + " · " + code);
+            const history = versions.filter(v => v.product_code === code);
+            for (const v of history) {
+                const state = v.active ? "active" : v.published ? "published" : "draft";
+                node(details, "strong", "v" + v.version + " · " + v.evaluator + " · " + state);
+                if (v.evaluator === "security-v1") node(details, "p",
+                    "Critical deduction " + v.processing.critical_score_deduction +
+                    " · Warning deduction " + v.processing.warning_score_deduction);
+                if (code === "fragmentation" && v.version === 1) {
+                    node(details, "p", "Historical only. This script does not emit diagnostic JSON.");
+                } else if (!v.active) {
+                    const action = v.published ? "activate" : "publish";
+                    submit(node(details, "form"), v.published ? "Activate version" : "Publish reviewed draft",
+                        {action, code, version: v.version});
+                }
+                node(details, "hr");
+            }
+            const draft = node(details, "form");
+            field(draft, "version", "New version", (history[0]?.version ?? 0) + 1, {min: 1, max: 2147483647});
+            const evaluator = field(draft, "evaluator", "Output contract", ["fragmentation-v1", "security-v1"]);
+            const rules = node(draft, "fieldset");
+            node(rules, "legend", "Security deductions frozen with this version");
+            for (const key of ["critical_score_deduction", "warning_score_deduction"])
+                field(rules, key, key.replaceAll("_", " "), running[key], {min: 0, max: 100});
+            evaluator.onchange = () => { rules.hidden = rules.disabled = evaluator.value !== "security-v1"; };
+            evaluator.onchange();
+            const file = field(draft, "script", "SQL file", "", {type: "file", accept: ".sql"});
+            submit(draft, "Upload draft", {action: "draft", code}, async change => {
+                const source = file.files[0];
+                if (!source.size || source.size > 1048576) throw new Error();
+                change.processing = change.evaluator === "fragmentation-v1" ? {source: "diagnostics"} : {
+                    critical_score_deduction: change.critical_score_deduction,
+                    warning_score_deduction: change.warning_score_deduction
+                };
+                delete change.critical_score_deduction;
+                delete change.warning_score_deduction;
+                change.filename = source.name;
+                const bytes = new Uint8Array(await source.arrayBuffer());
+                let binary = "";
+                for (let i = 0; i < bytes.length; i += 8192)
+                    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+                change.data = btoa(binary);
+            });
+        }
+    }
+</script>

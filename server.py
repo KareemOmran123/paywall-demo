@@ -11,6 +11,7 @@ from uuid import UUID
 
 import psycopg
 
+import administration
 import catalog
 from email_config import validate_email_settings
 from reports import Reports
@@ -197,6 +198,7 @@ def uuid_value(value):
 class LocalServer(ThreadingHTTPServer):
     def __init__(self, app, port):
         self.app = app
+        self.local_admin = os.getenv("LOCAL_ADMIN_ENABLED") == "1"
         super().__init__(("127.0.0.1", port), Server)
 
     def handle_error(self, request, client_address):
@@ -354,13 +356,32 @@ class Server(BaseHTTPRequestHandler):
     def diagnostic_selection(self):
         return catalog.selection(self.header("X-Diagnostic-Product"), self.header("X-Diagnostic-Version"))
 
+    def admin_allowed(self):
+        return (self.server.local_admin
+                and self.server.app.config["server"]["host"] == "127.0.0.1"
+                and self.server.server_address[0] == "127.0.0.1"
+                and self.client_address[0] == "127.0.0.1"
+                and not any(key.lower() == "forwarded" or key.lower().startswith("x-forwarded-")
+                            for key in self.headers))
+
     def route(self, post, cookies):
         app = self.server.app
         token = cookies.get("customer")
+        if self.path == "/api/admin":
+            if not self.admin_allowed():
+                raise RequestError(404, "Not found.")
+            if post:
+                return self.reply(administration.apply(
+                    app, self.upload_body(1_400_000), CONFIG_PATH, load_config, validate_config))
+            return self.reply(administration.overview(app, load_config()))
         if not post:
             if self.path in ("/", "/checkout-return"):
                 page = check_path(Path(__file__).absolute().parent / "public" / "index.html")
-                return self.reply(page.read_bytes(), html=True)
+                content = page.read_bytes()
+                if self.admin_allowed():
+                    panel = check_path(page.parent / "admin.html")
+                    content = content.replace(b"<!-- local administration -->", panel.read_bytes())
+                return self.reply(content, html=True)
             if self.path == "/api/catalog":
                 return self.reply(app.list_catalog())
             if self.path == "/api/account":

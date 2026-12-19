@@ -66,7 +66,7 @@ def selected(conn, storage, code, version):
         raise RequestError(503, "Diagnostic unavailable. Please retry later.") from None
 
 
-# Local repository API only. No administrative HTTP routes.
+# Management operations run inside the local operator's transaction.
 def create_category(conn, code, name, order, description=""):
     conn.execute("""
         INSERT INTO diagnostic_categories(code, name, display_order, description)
